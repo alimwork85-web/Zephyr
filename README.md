@@ -9,6 +9,8 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/alimwork85-web/Zephyr"></a>
 </p>
 
+<p align="center"><img src="assets/icon-512.png" alt="HoverSky app icon" width="128"></p>
+
 # HoverSky
 
 **The weather, one hover away.** HoverSky is a tiny Windows system tray app that shows the current temperature right in your tray icon and the full picture (now, today, tomorrow, rain chance) when you point at it. No browser, no window, no account.
