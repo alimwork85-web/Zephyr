@@ -6,7 +6,7 @@ const GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const AIR_URL: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
 const NWS_URL: &str = "https://api.weather.gov/alerts/active";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Weather {
     pub current_temp: f64,
     pub current_rain: bool,
@@ -18,6 +18,10 @@ pub struct Weather {
     pub tomorrow_rain_prob: u32,
     /// `HH:MM` of the first wet 15-minute slot within the next hour.
     pub rain_starts: Option<String>,
+    /// Icon names for the hover card, see `sky`.
+    pub current_sky: &'static str,
+    pub today_sky: &'static str,
+    pub tomorrow_sky: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +36,14 @@ struct CurrentWeather {
     time: String,
     temperature: f64,
     weathercode: u32,
+    #[serde(default = "one")]
+    is_day: u8,
+    #[serde(default)]
+    windspeed: f64,
+}
+
+fn one() -> u8 {
+    1
 }
 
 #[derive(Deserialize)]
@@ -45,6 +57,8 @@ struct Daily {
     temperature_2m_max: Vec<f64>,
     temperature_2m_min: Vec<f64>,
     precipitation_probability_max: Vec<Option<f64>>,
+    #[serde(default)]
+    weather_code: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +110,23 @@ struct GeocodeResult {
     admin1: Option<String>,
 }
 
+/// Which of the 3D icons in assets/weather fits a WMO weather code. Wind only shows
+/// on a dry sky, at 40 km/h or more (Open-Meteo's default wind unit).
+pub fn sky(code: u32, is_day: bool, wind_kmh: f64) -> &'static str {
+    match code {
+        0..=3 if wind_kmh >= 40.0 => "wind",
+        0 | 1 if is_day => "sun",
+        0 | 1 => "moon",
+        2 => "partly",
+        45 | 48 => "fog",
+        65 | 67 | 82 => "heavy-rain",
+        51..=67 | 80..=82 => "rain",
+        71..=77 | 85 | 86 => "snow",
+        95..=99 => "thunder",
+        _ => "cloudy",
+    }
+}
+
 pub fn is_rainy_code(code: u32) -> bool {
     matches!(code, 51..=67 | 80..=82 | 95..=99)
 }
@@ -128,6 +159,9 @@ fn parse_forecast(body: &str) -> Result<Weather, String> {
             .minutely_15
             .as_ref()
             .and_then(|m| rain_start(&r.current_weather.time, m)),
+        current_sky: sky(r.current_weather.weathercode, r.current_weather.is_day != 0, r.current_weather.windspeed),
+        today_sky: sky(d.weather_code.first().copied().unwrap_or(3), true, 0.0),
+        tomorrow_sky: sky(d.weather_code.get(1).copied().unwrap_or(3), true, 0.0),
     })
 }
 
@@ -186,7 +220,7 @@ pub async fn fetch_weather(client: &reqwest::Client, cfg: &Config) -> Result<Wea
             ("current_weather", "true".to_string()),
             (
                 "daily",
-                "temperature_2m_max,temperature_2m_min,precipitation_probability_max".to_string(),
+                "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code".to_string(),
             ),
             ("minutely_15", "precipitation".to_string()),
             ("forecast_minutely_15", "8".to_string()),
@@ -383,6 +417,32 @@ mod tests {
     }
 
     #[test]
+    fn sky_icons_follow_codes_night_and_wind() {
+        assert_eq!(sky(0, true, 5.0), "sun");
+        assert_eq!(sky(0, false, 5.0), "moon");
+        assert_eq!(sky(2, true, 5.0), "partly");
+        assert_eq!(sky(3, true, 5.0), "cloudy");
+        assert_eq!(sky(3, true, 45.0), "wind");
+        assert_eq!(sky(61, true, 45.0), "rain");
+        assert_eq!(sky(82, true, 0.0), "heavy-rain");
+        assert_eq!(sky(95, true, 0.0), "thunder");
+        assert_eq!(sky(73, true, 0.0), "snow");
+        assert_eq!(sky(45, true, 0.0), "fog");
+    }
+
+    #[test]
+    fn parses_daily_codes_and_day_flag() {
+        let body = r#"{
+            "current_weather": {"time": "2026-10-28T22:00", "temperature": 10.0, "weathercode": 0, "is_day": 0, "windspeed": 8.0},
+            "daily": {"temperature_2m_max": [20.0, 21.0], "temperature_2m_min": [9.0, 8.0],
+                      "precipitation_probability_max": [0, 70], "weather_code": [2, 63]}
+        }"#;
+        let w = parse_forecast(body).unwrap();
+        assert_eq!((w.current_sky, w.today_sky, w.tomorrow_sky), ("moon", "partly", "rain"));
+        assert_eq!(parse_forecast(SAMPLE).unwrap().today_sky, "cloudy");
+    }
+
+    #[test]
     fn rain_codes() {
         assert!(is_rainy_code(61));
         assert!(is_rainy_code(95));
@@ -523,6 +583,7 @@ mod tests {
             tomorrow_min: -110.0,
             tomorrow_rain_prob: 100,
             rain_starts: Some("14:30".into()),
+            ..Default::default()
         };
         let mut city = City::default();
         city.name = "Llanfairpwllgwyngyll".into();

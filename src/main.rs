@@ -4,6 +4,7 @@ mod autostart;
 mod city_dialog;
 mod config;
 mod icon;
+mod popup;
 mod weather;
 
 use chrono::Local;
@@ -48,9 +49,39 @@ fn show(tray: &TrayIcon, cfg: &Config, w: Option<&Weather>, footer: &str, failed
             (format!("{}\n{}", cfg.city.name.chars().take(12).collect::<String>(), line), None)
         }
     };
-    let _ = tray.set_tooltip(Some(tip));
+    popup::update(card(cfg, w, footer, failed));
+    // The card replaces the tooltip; both at once would cover each other.
+    let _ = tray.set_tooltip(if popup::running() { None } else { Some(tip) });
     if let Some(icon) = icon.or_else(icon::app_icon) {
         let _ = tray.set_icon(Some(icon));
+    }
+}
+
+fn card(cfg: &Config, w: Option<&Weather>, footer: &str, failed: bool) -> popup::Card {
+    let u = if cfg.celsius { "C" } else { "F" };
+    let Some(w) = w else {
+        let line = if failed { "Weather unavailable, retrying soon" } else { "Loading weather..." };
+        return popup::Card { city: cfg.city.name.clone(), temp: "--".into(), icon: "cloudy", days: vec![], footer: line.into() };
+    };
+    let day = |name, icon, max: f64, min: f64, rain: u32| popup::Day {
+        name,
+        icon,
+        temps: format!("{max:.0}\u{b0} / {min:.0}\u{b0}"),
+        rain: if rain > 0 { format!("{rain}% rain") } else { String::new() },
+    };
+    let mut footer = footer.replacen("Upd ", "Updated ", 1);
+    if let Some(t) = &w.rain_starts {
+        footer = format!("Rain from {t}  \u{b7}  {footer}");
+    }
+    popup::Card {
+        city: cfg.city.name.clone(),
+        temp: format!("{:.1}\u{b0}{u}", w.current_temp),
+        icon: w.current_sky,
+        days: vec![
+            day("Today", w.today_sky, w.today_max, w.today_min, w.today_rain_prob),
+            day("Tomorrow", w.tomorrow_sky, w.tomorrow_max, w.tomorrow_min, w.tomorrow_rain_prob),
+        ],
+        footer,
     }
 }
 
@@ -187,6 +218,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_tooltip(format!("{}\nLoading weather...", cfg.city.name.chars().take(12).collect::<String>()))
         .with_icon(start_icon)
         .build()?;
+    if popup::start() {
+        let _ = tray.set_tooltip(None::<String>);
+        popup::update(card(&cfg, None, "", false));
+    }
 
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
@@ -196,6 +231,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Windows opens the menu on right-button down itself, so a left click is free.
     let tray_proxy = proxy.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        match &e {
+            TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => popup::hover(rect),
+            TrayIconEvent::Click { .. } => popup::dismiss(),
+            _ => {}
+        }
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
