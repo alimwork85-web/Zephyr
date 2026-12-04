@@ -22,7 +22,7 @@ Built in Rust. About 2 MB, under 30 MB of RAM, and free forever (MIT).
 ## Features
 
 - **Temperature in the icon.** The tray icon itself shows the current temperature, colored from cold blue to hot red, and turns into a white umbrella while it rains.
-- **Hover for details.** Now, today's high/low, tomorrow's high/low, and an umbrella with the rain chance when it is 30% or more.
+- **Hover for details.** A small card with 3D weather icons: now, today's high/low and tomorrow's high/low, each with its rain chance. It follows the taskbar's light or dark theme.
 - **Click for the forecast.** A left click on the icon opens [Windy](https://www.windy.com/) at your city.
 - **Any city in the world.** Right-click, choose *Change City...*, type a name and pick from the results. Your choice is remembered.
 - **Celsius or Fahrenheit.** One click in the menu.
@@ -109,7 +109,7 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 ## الميزات
 
 - **درجة الحرارة داخل الأيقونة.** بلون من الأزرق (بارد) إلى الأحمر (حار)، وتتحوّل إلى مظلة بيضاء أثناء هطول المطر.
-- **تمرير المؤشر للتفاصيل.** الآن، العظمى والصغرى لليوم وللغد، ومظلة مع نسبة المطر عندما تبلغ 30% أو أكثر.
+- **تمرير المؤشر للتفاصيل.** بطاقة صغيرة بأيقونات طقس ثلاثية الأبعاد: الآن، والعظمى والصغرى لليوم وللغد مع نسبة المطر. تتبع الثيم الفاتح أو الداكن لشريط المهام.
 - **نقرة للتوقعات.** الضغط بزر الفأرة الأيسر على الأيقونة يفتح [Windy](https://www.windy.com/) على مدينتك.
 - **أي مدينة في العالم.** زر الفأرة الأيمن، *Change City...*، اكتب الاسم واختر من النتائج. يُحفظ اختيارك.
 - **مئوية أو فهرنهايت.** نقرة واحدة في القائمة.
