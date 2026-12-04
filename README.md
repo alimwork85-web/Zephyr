@@ -15,6 +15,8 @@
 
 **The weather, one hover away.** HoverSky is a tiny Windows system tray app that shows the current temperature right in your tray icon and the full picture (now, today, tomorrow, rain chance) when you point at it. No browser, no window, no account.
 
+<p align="center"><img src="assets/hover-card.png" alt="The HoverSky hover card: current temperature with a 3D sun icon, then today and tomorrow" width="360"></p>
+
 HoverSky was called Zephyr up to version 0.3.2. Your settings and "Start with Windows" carry over automatically.
 
 Built in Rust. About 2 MB, under 30 MB of RAM, and free forever (MIT).
@@ -32,7 +34,7 @@ Built in Rust. About 2 MB, under 30 MB of RAM, and free forever (MIT).
 - **Frost / heat alerts.** One notification a day when tomorrow's low reaches 0 °C (32 °F) or its high reaches 40 °C (104 °F). Off by default; switch it on from the menu.
 - **Alerts that stay told.** Nothing is repeated after a restart: each notification is remembered together with the day it was sent.
 - **Start with Windows.** Optional, from the menu. No admin rights needed.
-- **Always fresh.** Updates every 30 minutes, retries quickly (5 seconds, then longer) if the connection is not ready or drops, and says so in the tooltip instead of showing wrong numbers. After the laptop wakes from sleep, the number is refreshed within about a minute.
+- **Always fresh.** Updates every 30 minutes, retries quickly (5 seconds, then longer) if the connection is not ready or drops, and says so in the hover card instead of showing wrong numbers. After the laptop wakes from sleep, the number is refreshed within about a minute.
 - **Private.** No accounts, no tracking, no analytics. The only network calls are to the free [Open-Meteo](https://open-meteo.com/) forecast and air-quality APIs and to [api.weather.gov](https://api.weather.gov/) for US warnings.
 
 ## Download
@@ -102,6 +104,8 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 
 **الطقس على بعد تمريرة واحدة.** HoverSky تطبيق صغير في صينية نظام ويندوز: درجة الحرارة الحالية داخل الأيقونة، وتفاصيل اليوم وغدًا واحتمال المطر عند تمرير المؤشر. بلا نافذة، بلا حساب، بلا متصفح.
 
+<p align="center"><img src="assets/hover-card.png" alt="بطاقة HoverSky عند تمرير المؤشر" width="360"></p>
+
 كان اسم HoverSky سابقًا Zephyr (حتى الإصدار 0.3.2). إعداداتك وخيار "Start with Windows" تنتقل تلقائيًا.
 
 مكتوب بلغة Rust، حجمه نحو 2 ميغابايت، ويستهلك أقل من 30 ميغابايت من الذاكرة، ومجاني بترخيص MIT.
@@ -119,7 +123,7 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 - **تنبيه الصقيع والحرارة.** إشعار واحد يوميًا عندما تبلغ الصغرى للغد 0 °م (32 °ف) أو تبلغ العظمى 40 °م (104 °ف). مُطفأ افتراضيًا، ويُشغَّل من القائمة.
 - **تنبيهات لا تتكرر.** لا شيء يتكرر بعد إعادة التشغيل: كل إشعار يُحفظ مع يوم إرساله.
 - **التشغيل مع ويندوز.** اختياري من القائمة، بلا صلاحيات إدارية.
-- **تحديث دائم.** كل 30 دقيقة، وإعادة محاولة سريعة (5 ثوانٍ ثم أطول) إذا لم تجهز الشبكة أو انقطعت، مع كلمة «Offline» في التلميح بدل أرقام خاطئة. وبعد استيقاظ الحاسوب من السكون يتحدّث الرقم خلال دقيقة تقريبًا.
+- **تحديث دائم.** كل 30 دقيقة، وإعادة محاولة سريعة (5 ثوانٍ ثم أطول) إذا لم تجهز الشبكة أو انقطعت، مع كلمة «Offline» في البطاقة بدل أرقام خاطئة. وبعد استيقاظ الحاسوب من السكون يتحدّث الرقم خلال دقيقة تقريبًا.
 - **خصوصية.** لا حسابات ولا تتبّع ولا إحصاءات. الاتصالات الوحيدة إلى Open-Meteo للطقس وجودة الهواء، وإلى api.weather.gov لتحذيرات أمريكا.
 
 ## التنزيل

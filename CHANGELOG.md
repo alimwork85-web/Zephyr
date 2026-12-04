@@ -12,7 +12,7 @@
 
 ### Changed
 - **3D app icon at large sizes.** The 256 px icon (Explorer's large views, Start menu tiles) is now a 3D render of the same degree ring, made in Blender (`assets/blender/`). The 16 to 128 px icons are unchanged, and so is the temperature in the tray.
-- **New social preview** image (`assets/social-preview-blender.png`) and the app icon at the top of the README.
+- **New social preview** image (`assets/social-preview.png`) and the app icon at the top of the README.
 
 ## 0.4.0
 
