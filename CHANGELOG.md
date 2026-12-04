@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Added
 - **Hover card with 3D weather icons.** Pointing at the tray icon now opens a small card instead of the plain tooltip: the current temperature with a 3D icon (sun, moon, partly cloudy, cloudy, rain, heavy rain, thunderstorm, snow, fog, wind), then today and tomorrow with their own icons, high/low and rain chance. It follows the taskbar's light or dark theme, never takes focus, and hides when the pointer leaves or on a click. The icons are rendered in Blender (`assets/blender/weather_icons.py`). If the card can't be created, the old tooltip is used.
+
+### Changed
+- **3D app icon at large sizes** (256 px), the same degree ring rendered in Blender; the 16 to 128 px icons and the tray temperature are unchanged.
 
 ## 0.4.1
 
