@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- **Next 24 hours on the hover card.** Four points 6 hours apart (aligned to 00:00, 06:00, 12:00 and 18:00, starting at least 2 hours ahead), each with its time, icon, temperature and rain chance when it is 20% or more. Times use 12h (6 AM) with Fahrenheit and 24h (06:00) with Celsius.
+- **Wind, humidity and UV or feels-like** under the temperature. By day with a UV index of 1 or more the card shows UV in its severity color; otherwise it shows the feels-like temperature. Wind is in mph with Fahrenheit and km/h with Celsius.
+- **Temperature range bars** for today and tomorrow, so the two days compare at a glance.
+
+### Changed
+- **Redrawn hover card.** It is now drawn with Direct2D once per data, theme or DPI change, and shown as a layered window with a soft shadow and a rim tinted by the weather. The icons are scaled with high quality filtering for each display's DPI.
+- **Smoother and quicker.** The card opens after 180 ms with a short fade and rise, closes with a quick fade, and comes straight back if the pointer returns while it fades. Motion follows Windows' animation setting.
+
 ## 0.5.0
 
 ### Added
