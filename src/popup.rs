@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use windows::core::{w, Error, Result};
+use windows::core::{w, Error, Result, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -71,7 +71,12 @@ struct Shared {
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared { card: None, hover: None, since: None, blocked: false, dirty: false });
 static RUNNING: AtomicBool = AtomicBool::new(false);
-const DELAY: Duration = Duration::from_millis(300);
+const DELAY: Duration = Duration::from_millis(180);
+const POLL_MS: u32 = 30;
+const FRAME_MS: u32 = 15;
+const OPEN_MS: f32 = 130.0;
+const CLOSE_MS: f32 = 80.0;
+const RISE_DIP: f32 = 6.0;
 const DARK_BG: [u8; 3] = [32, 32, 32];
 const LIGHT_BG: [u8; 3] = [249, 249, 249];
 
@@ -322,6 +327,35 @@ impl Drop for Surface {
     }
 }
 
+/// Ease-out cubic: quick off the mark, soft at the end.
+fn ease(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// The window's constant alpha for a 0..1 progress.
+fn alpha(p: f32) -> u8 {
+    (255.0 * p.clamp(0.0, 1.0)).round() as u8
+}
+
+fn layer_blend(alpha: u8) -> BLENDFUNCTION {
+    BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 }
+}
+
+/// Windows' "Animate controls and elements inside windows" preference.
+fn animations_on() -> bool {
+    let mut on = BOOL(0);
+    unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), Default::default()).is_ok() && on.as_bool()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Anim {
+    opening: bool,
+    start: Instant,
+    from: f32,
+}
+
 struct Ui {
     hwnd: HWND,
     d2d: ID2D1Factory,
@@ -346,6 +380,13 @@ struct Ui {
     baked: Option<(bool, u32)>,
     visible: bool,
     polling: bool,
+    /// Final top-left of the window (surface origin) for the current show, in pixels.
+    at: POINT,
+    /// Rise distance in pixels for the current DPI.
+    rise: i32,
+    /// 0.0 hidden .. 1.0 fully shown; drives alpha (and the rise while opening).
+    shown: f32,
+    anim: Option<Anim>,
 }
 
 thread_local! {
@@ -408,15 +449,33 @@ impl Ui {
             Ok(Ui {
                 hwnd, d2d, wic, dw, rt, city, temp, secondary, hour, hour_temp, day, day_lo, day_hi, day_rain, footer,
                 surface: None, icons: HashMap::new(), icons_for: (false, 0), baked: None, visible: false, polling: false,
+                at: POINT::default(), rise: 0, shown: 0.0, anim: None,
             })
         }
     }
 
     fn hide(&mut self) {
-        if std::mem::take(&mut self.visible) {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
+        if !self.visible {
+            return;
+        }
+        if !animations_on() || self.shown <= 0.0 {
+            return self.finish_close();
+        }
+        if self.anim.is_some_and(|a| !a.opening) {
+            return;
+        }
+        self.anim = Some(Anim { opening: false, start: Instant::now(), from: self.shown });
+        self.frame_timer(true);
+    }
+
+    /// Hides at once; used when animations are off or the fade has reached zero.
+    fn finish_close(&mut self) {
+        self.shown = 0.0;
+        self.anim = None;
+        self.frame_timer(false);
+        self.visible = false;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
 
@@ -424,9 +483,51 @@ impl Ui {
         if std::mem::replace(&mut self.polling, on) != on {
             unsafe {
                 if on {
-                    SetTimer(Some(self.hwnd), 1, 100, None);
+                    SetTimer(Some(self.hwnd), 1, POLL_MS, None);
                 } else {
                     let _ = KillTimer(Some(self.hwnd), 1);
+                }
+            }
+        }
+    }
+
+    fn frame_timer(&self, on: bool) {
+        unsafe {
+            if on {
+                SetTimer(Some(self.hwnd), 2, FRAME_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), 2);
+            }
+        }
+    }
+
+    /// Current progress, rise offset and completion for the running animation.
+    fn anim_state(&self) -> (f32, i32, bool) {
+        let Some(a) = self.anim else {
+            return (self.shown, 0, true);
+        };
+        let span = if a.opening { OPEN_MS * (1.0 - a.from) } else { CLOSE_MS * a.from };
+        let t = if span <= 0.0 { 1.0 } else { (a.start.elapsed().as_secs_f32() * 1000.0 / span).clamp(0.0, 1.0) };
+        let p = if a.opening { a.from + (1.0 - a.from) * ease(t) } else { a.from * (1.0 - t) };
+        let offset = if a.opening { (self.rise as f32 * (1.0 - p)).round() as i32 } else { 0 };
+        (p, offset, t >= 1.0)
+    }
+
+    /// Applies one animation frame without touching the baked surface.
+    fn frame(&mut self) {
+        let Some(a) = self.anim else {
+            return;
+        };
+        let (p, offset, done) = self.anim_state();
+        self.shown = p;
+        self.present(POINT { x: self.at.x, y: self.at.y + offset }, alpha(p));
+        if done {
+            self.anim = None;
+            self.frame_timer(false);
+            if !a.opening {
+                self.visible = false;
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
                 }
             }
         }
@@ -454,13 +555,16 @@ impl Ui {
             drop(s);
             return self.hide();
         }
-        if s.since.map_or(true, |t| t.elapsed() < DELAY) {
+        // Returning while the card fades out revives it at once, without a re-bake.
+        let closing = self.anim.is_some_and(|a| !a.opening);
+        if !closing && s.since.map_or(true, |t| t.elapsed() < DELAY) {
             return;
         }
         let dirty = std::mem::take(&mut s.dirty);
         let card = s.card.clone();
         drop(s);
-        if let Some(card) = card.filter(|_| dirty || !self.visible) {
+        let reopening = !self.visible || closing;
+        if let Some(card) = card.filter(|_| dirty || reopening) {
             if let Err(e) = self.show(&card, r, dirty) {
                 // Give the tray its tooltip back rather than showing a broken card.
                 eprintln!("popup: {e}");
@@ -537,6 +641,39 @@ impl Ui {
         drawn.and(ended)
     }
 
+    /// Uploads the baked surface; the motion frames after it reuse these pixels.
+    fn upload(&self, at: POINT, alpha: u8) -> Result<()> {
+        let surface = self.surface.as_ref().expect("baked before show");
+        let blend = layer_blend(alpha);
+        unsafe {
+            UpdateLayeredWindow(self.hwnd, None, Some(&at), Some(&SIZE { cx: surface.size.0, cy: surface.size.1 }), Some(surface.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
+        }
+    }
+
+    /// Moves or blends only: no surface DC, so Windows keeps the uploaded pixels.
+    fn present(&self, at: POINT, alpha: u8) {
+        let blend = layer_blend(alpha);
+        unsafe {
+            let _ = UpdateLayeredWindow(self.hwnd, None, Some(&at), None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA);
+        }
+    }
+
+    /// Starts the opening motion, or shows instantly when animations are off or already open.
+    fn start_open(&mut self) -> Result<()> {
+        if !animations_on() || self.shown >= 1.0 {
+            self.shown = 1.0;
+            self.anim = None;
+            self.frame_timer(false);
+            return self.upload(self.at, 255);
+        }
+        // A reversed open resumes from the rise offset that matches its current alpha.
+        let offset = (self.rise as f32 * (1.0 - self.shown)).round() as i32;
+        self.upload(POINT { x: self.at.x, y: self.at.y + offset }, alpha(self.shown))?;
+        self.anim = Some(Anim { opening: true, start: Instant::now(), from: self.shown });
+        self.frame_timer(true);
+        Ok(())
+    }
+
     fn show(&mut self, card: &Card, r: (i32, i32, i32, i32), dirty: bool) -> Result<()> {
         let center = POINT { x: (r.0 + r.2) / 2, y: (r.1 + r.3) / 2 };
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -565,14 +702,26 @@ impl Ui {
             y = r.3.max(wa.top) + gap;
         }
         let y = y.clamp(wa.top, (wa.bottom - card_h).max(wa.top));
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        self.at = POINT { x: x - margin_px, y: y - margin_px };
+        self.rise = (RISE_DIP * dpi as f32 / 96.0).round() as i32;
+
+        let opening = self.anim.is_some_and(|a| a.opening);
+        let closing = self.anim.is_some_and(|a| !a.opening);
+        if opening && self.visible {
+            // New data during the open: swap the pixels at the current frame, keep the motion.
+            let (p, offset, _) = self.anim_state();
+            self.shown = p;
+            self.upload(POINT { x: self.at.x, y: self.at.y + offset }, alpha(p))?;
+        } else if self.visible && !closing && self.shown >= 1.0 {
+            self.upload(self.at, 255)?;
+        } else {
+            self.start_open()?;
+            self.visible = true;
+        }
+        // Above other topmost windows (taskbar overflow) without taking focus from the user's app.
         unsafe {
-            let at = POINT { x: x - margin_px, y: y - margin_px };
-            UpdateLayeredWindow(self.hwnd, None, Some(&at), Some(&SIZE { cx: w, cy: h }), Some(surface.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
-            // Above other topmost windows (taskbar overflow) without taking focus from the user's app.
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         }
-        self.visible = true;
         Ok(())
     }
 }
@@ -725,6 +874,16 @@ impl<'a> Paint<'a> {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if wp.0 == 2 => {
+            UI.with(|ui| {
+                if let Ok(mut ui) = ui.try_borrow_mut() {
+                    if let Some(ui) = ui.as_mut() {
+                        ui.frame();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_POKE | WM_TIMER => {
             UI.with(|ui| {
                 // A message sent from inside tick (while it holds the borrow) is simply skipped.
