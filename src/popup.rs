@@ -10,6 +10,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Default)]
+// shortcut: the new fields are read once the Direct2D card lands (layout step); drop this allow then.
+#[allow(dead_code)]
 pub struct Card {
     pub city: String,
     pub temp: String,
@@ -17,6 +19,25 @@ pub struct Card {
     /// Today and tomorrow; empty while there is no weather yet.
     pub days: Vec<Day>,
     pub footer: String,
+    /// Secondary line parts; empty while there is no weather yet.
+    pub wind: String,
+    pub humidity: String,
+    /// "UV n" by day, "Feels t°" otherwise.
+    pub third: String,
+    /// `weather::uv_level` when `third` shows UV, for its color.
+    pub uv_level: Option<u8>,
+    /// Up to four 6-hourly points.
+    pub hours: Vec<Hour>,
+}
+
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct Hour {
+    pub time: String,
+    pub icon: &'static str,
+    pub temp: String,
+    /// "40%" when the chance is at least 20%, else empty.
+    pub rain: String,
 }
 
 #[derive(Clone)]

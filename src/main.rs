@@ -61,7 +61,7 @@ fn card(cfg: &Config, w: Option<&Weather>, footer: &str, failed: bool) -> popup:
     let u = if cfg.celsius { "C" } else { "F" };
     let Some(w) = w else {
         let line = if failed { "Weather unavailable, retrying soon" } else { "Loading weather..." };
-        return popup::Card { city: cfg.city.name.clone(), temp: "--".into(), icon: "cloudy", days: vec![], footer: line.into() };
+        return popup::Card { city: cfg.city.name.clone(), temp: "--".into(), icon: "cloudy", footer: line.into(), ..Default::default() };
     };
     let day = |name, icon, max: f64, min: f64, rain: u32| popup::Day {
         name,
@@ -73,6 +73,7 @@ fn card(cfg: &Config, w: Option<&Weather>, footer: &str, failed: bool) -> popup:
     if let Some(t) = &w.rain_starts {
         footer = format!("Rain from {t}  \u{b7}  {footer}");
     }
+    let third = weather::third_stat(w).unwrap_or_default();
     popup::Card {
         city: cfg.city.name.clone(),
         temp: format!("{:.1}\u{b0}{u}", w.current_temp),
@@ -82,6 +83,20 @@ fn card(cfg: &Config, w: Option<&Weather>, footer: &str, failed: bool) -> popup:
             day("Tomorrow", w.tomorrow_sky, w.tomorrow_max, w.tomorrow_min, w.tomorrow_rain_prob),
         ],
         footer,
+        wind: weather::wind_text(w.wind_kmh, cfg.celsius),
+        humidity: w.humidity.map(|h| format!("{h}%")).unwrap_or_default(),
+        uv_level: third.starts_with("UV").then(|| weather::uv_level(w.uv.unwrap_or(0.0))),
+        third,
+        hours: w
+            .stations
+            .iter()
+            .map(|s| popup::Hour {
+                time: weather::hour_label(s.hour, cfg.celsius),
+                icon: s.sky,
+                temp: format!("{:.0}\u{b0}", s.temp),
+                rain: if s.rain_prob >= 20 { format!("{}%", s.rain_prob) } else { String::new() },
+            })
+            .collect(),
     }
 }
 
