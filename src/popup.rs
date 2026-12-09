@@ -22,8 +22,6 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Default)]
-// shortcut: the new fields are read once the Direct2D card lands (layout step); drop this allow then.
-#[allow(dead_code)]
 pub struct Card {
     pub city: String,
     pub temp: String,
@@ -43,7 +41,6 @@ pub struct Card {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct Hour {
     pub time: String,
     pub icon: &'static str,
@@ -56,7 +53,9 @@ pub struct Hour {
 pub struct Day {
     pub name: &'static str,
     pub icon: &'static str,
-    pub temps: String,
+    /// The day's min and max, already in the user's unit.
+    pub lo: f64,
+    pub hi: f64,
     pub rain: String,
 }
 
@@ -171,12 +170,98 @@ fn color([r, g, b]: [u8; 3], a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
 }
 
+/// Card-relative coordinates; the transparent margin keeps the shadow inside the surface.
 fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+    D2D_RECT_F { left: x + MARGIN, top: y + MARGIN, right: x + MARGIN + w, bottom: y + MARGIN + h }
 }
 
-const WIDTH: f32 = 288.0;
+/// `windows_numerics::Vector2` has no path through `windows`, and both are `#[repr(C)]` pairs of f32.
+macro_rules! point {
+    ($x:expr, $y:expr) => {
+        unsafe { std::mem::transmute::<[f32; 2], _>([$x, $y]) }
+    };
+}
+
+const WIDTH: f32 = 312.0;
+const MARGIN: f32 = 16.0;
+const PILL_X: f32 = 172.0;
+const PILL_W: f32 = 42.0;
+const PILL_H: f32 = 4.0;
+const PILL_MIN: f32 = 4.0;
 const WM_POKE: u32 = WM_APP + 1;
+
+/// Weather tint mixed into the rim so the card hints at the sky outside.
+fn tint(icon: &str) -> [u8; 3] {
+    match icon {
+        "sun" | "partly" => [0xF2, 0xB3, 0x3D],
+        "moon" => [0x8C, 0x9E, 0xFF],
+        "rain" | "heavy-rain" => [0x4A, 0xA3, 0xFF],
+        "thunder" => [0xB0, 0x7C, 0xFF],
+        "snow" => [0xBF, 0xE3, 0xFF],
+        "wind" => [0x5F, 0xD1, 0xC1],
+        _ => [0x9A, 0xA4, 0xAE],
+    }
+}
+
+fn uv_color(level: u8, light: bool) -> [u8; 3] {
+    const DARK: [[u8; 3]; 5] = [[0x4C, 0xC3, 0x8A], [0xE3, 0xB3, 0x41], [0xF0, 0x88, 0x3E], [0xF8, 0x51, 0x49], [0xBC, 0x8C, 0xFF]];
+    const LIGHT: [[u8; 3]; 5] = [[0x1A, 0x7F, 0x37], [0x9A, 0x67, 0x00], [0xBC, 0x4C, 0x00], [0xCF, 0x22, 0x2E], [0x82, 0x50, 0xDF]];
+    if light { LIGHT[level.min(4) as usize] } else { DARK[level.min(4) as usize] }
+}
+
+fn blend(base: [u8; 3], top: [u8; 3], amount: f32) -> [u8; 3] {
+    std::array::from_fn(|i| (base[i] as f32 + (top[i] as f32 - base[i] as f32) * amount).round() as u8)
+}
+
+/// Heights depend only on which blocks are present, so the surface and the card agree.
+struct Metrics {
+    rows: f32,
+    footer: f32,
+    card_h: f32,
+}
+
+fn metrics(card: &Card) -> Metrics {
+    if card.days.is_empty() {
+        return Metrics { rows: 0.0, footer: 98.0, card_h: 128.0 };
+    }
+    let rows = if card.hours.is_empty() { 100.0 } else { 192.0 };
+    let footer = rows + 68.0;
+    Metrics { rows, footer, card_h: footer + 30.0 }
+}
+
+/// Horizontal extent of a day's band inside the pill, with a 4 DIP dot for a flat range.
+fn pill_range(lo: f64, hi: f64, gmin: f64, gmax: f64) -> (f32, f32) {
+    if gmax - gmin < 1.0 {
+        return (0.0, PILL_W);
+    }
+    let scale = PILL_W as f64 / (gmax - gmin);
+    let clamp = |v: f64| (v * scale).clamp(0.0, PILL_W as f64) as f32;
+    let (mut a, mut b) = (clamp(lo - gmin), clamp(hi - gmin));
+    if b - a < PILL_MIN {
+        b = (a + PILL_MIN).min(PILL_W);
+        a = b - PILL_MIN;
+    }
+    (a, b)
+}
+
+/// Secondary line plus the UTF-16 range of its third part when UV color is needed.
+fn secondary(card: &Card) -> (String, Option<(u32, u32)>) {
+    let mut text = String::new();
+    let mut uv = None;
+    for (i, part) in [card.wind.as_str(), card.humidity.as_str(), card.third.as_str()].iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str("  \u{b7}  ");
+        }
+        if i == 2 {
+            uv = Some((text.encode_utf16().count() as u32, part.encode_utf16().count() as u32));
+        }
+        text.push_str(part);
+    }
+    (text, uv)
+}
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 fn poke() {
@@ -241,10 +326,18 @@ struct Ui {
     hwnd: HWND,
     d2d: ID2D1Factory,
     wic: IWICImagingFactory,
+    dw: IDWriteFactory,
     rt: ID2D1DCRenderTarget,
-    small: IDWriteTextFormat,
-    body: IDWriteTextFormat,
-    big: IDWriteTextFormat,
+    city: IDWriteTextFormat,
+    temp: IDWriteTextFormat,
+    secondary: IDWriteTextFormat,
+    hour: IDWriteTextFormat,
+    hour_temp: IDWriteTextFormat,
+    day: IDWriteTextFormat,
+    day_lo: IDWriteTextFormat,
+    day_hi: IDWriteTextFormat,
+    day_rain: IDWriteTextFormat,
+    footer: IDWriteTextFormat,
     surface: Option<Surface>,
     /// Decoded icons by (name, pixel size), valid for the theme and DPI in `icons_for`.
     icons: HashMap<(&'static str, u32), IWICBitmap>,
@@ -275,12 +368,26 @@ impl Ui {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let font = |size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
+            let font = |size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT| -> Result<IDWriteTextFormat> {
                 let f = dw.CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetTextAlignment(align)?;
                 Ok(f)
             };
-            let (small, body, big) = (font(13.0, DWRITE_FONT_WEIGHT_NORMAL)?, font(15.0, DWRITE_FONT_WEIGHT_NORMAL)?, font(32.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?);
+            let leading = DWRITE_TEXT_ALIGNMENT_LEADING;
+            let trailing = DWRITE_TEXT_ALIGNMENT_TRAILING;
+            let center = DWRITE_TEXT_ALIGNMENT_CENTER;
+            let (normal, semibold) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            let city = font(13.0, normal, leading)?;
+            let temp = font(32.0, semibold, leading)?;
+            let secondary = font(12.5, normal, leading)?;
+            let hour = font(12.0, normal, center)?;
+            let hour_temp = font(14.0, semibold, center)?;
+            let day = font(15.0, normal, leading)?;
+            let day_lo = font(15.0, normal, trailing)?;
+            let day_hi = font(15.0, semibold, leading)?;
+            let day_rain = font(12.0, normal, trailing)?;
+            let footer = font(12.0, normal, leading)?;
             let rt = dc_target(&d2d)?;
 
             let instance = GetModuleHandleW(None)?;
@@ -298,7 +405,10 @@ impl Ui {
                 0, 0, 0, 0,
                 None, None, Some(instance.into()), None,
             )?;
-            Ok(Ui { hwnd, d2d, wic, rt, small, body, big, surface: None, icons: HashMap::new(), icons_for: (false, 0), baked: None, visible: false, polling: false })
+            Ok(Ui {
+                hwnd, d2d, wic, dw, rt, city, temp, secondary, hour, hour_temp, day, day_lo, day_hi, day_rain, footer,
+                surface: None, icons: HashMap::new(), icons_for: (false, 0), baked: None, visible: false, polling: false,
+            })
         }
     }
 
@@ -377,67 +487,54 @@ impl Ui {
             self.icons_for = (light, dpi);
         }
         let k = dpi as f32 / 96.0;
-        let footer_y = if card.days.is_empty() { 82.0 } else { 156.0 };
-        let (w_dip, h_dip) = (WIDTH, footer_y + 30.0);
-        let size = ((w_dip * k).round() as i32, (h_dip * k).round() as i32);
+        let m = metrics(card);
+        let size = (((WIDTH + 2.0 * MARGIN) * k).round() as i32, ((m.card_h + 2.0 * MARGIN) * k).round() as i32);
         if self.surface.as_ref().map(|s| s.size) != Some(size) {
             self.surface = None;
             self.surface = Some(Surface::new(size.0, size.1)?);
         }
-        // Decode before drawing so a failure never leaves BeginDraw open.
-        let mut icons = vec![(self.icon(card.icon, light, (56.0 * k).round() as u32)?, 14.0, 14.0, 56.0)];
-        for (i, d) in card.days.iter().take(2).enumerate() {
-            icons.push((self.icon(d.icon, light, (28.0 * k).round() as u32)?, 18.0, 86.0 + 34.0 * i as f32, 28.0));
-        }
-
-        let (bg, text, dim, rim) = if light {
-            (color(LIGHT_BG, 1.0), color([26; 3], 1.0), color([95; 3], 1.0), color([0; 3], 0.10))
-        } else {
-            (color(DARK_BG, 1.0), color([255; 3], 1.0), color([197; 3], 1.0), color([255; 3], 0.10))
-        };
-        let surface = self.surface.as_ref().expect("surface was just made");
-        let rt = &self.rt;
-        unsafe {
-            rt.BindDC(surface.dc, &RECT { left: 0, top: 0, right: size.0, bottom: size.1 })?;
-            rt.SetDpi(dpi as f32, dpi as f32);
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            rt.BeginDraw();
-            rt.Clear(Some(&color([0; 3], 0.0)));
-            let brush = |c: D2D1_COLOR_F| rt.CreateSolidColorBrush(&c, None);
-            let (bg, text, dim, rim) = (brush(bg)?, brush(text)?, brush(dim)?, brush(rim)?);
-            let card_rect = D2D1_ROUNDED_RECT { rect: rect(0.5, 0.5, w_dip - 1.0, h_dip - 1.0), radiusX: 8.0, radiusY: 8.0 };
-            rt.FillRoundedRectangle(&card_rect, &bg);
-            rt.DrawRoundedRectangle(&card_rect, &rim, 1.0, None);
-
-            // Icons land on whole pixels so the cached bitmap is copied, never resampled.
-            let snap = |v: f32| (v * k).round() / k;
-            for (bmp, x, y, s) in &icons {
-                let b = rt.CreateBitmapFromWicBitmap(bmp, None)?;
-                let side = (s * k).round() / k;
-                rt.DrawBitmap(&b, Some(&rect(snap(*x), snap(*y), side, side)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
-            }
-            let label = |s: &str, f: &IDWriteTextFormat, b: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, h: f32| {
-                let s: Vec<u16> = s.encode_utf16().collect();
-                rt.DrawText(&s, f, &rect(x, y, w, h), b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            };
-            label(&card.city, &self.small, &dim, 84.0, 14.0, 190.0, 20.0);
-            label(&card.temp, &self.big, &text, 84.0, 32.0, 190.0, 44.0);
-            for (i, d) in card.days.iter().take(2).enumerate() {
-                let y = 86.0 + 34.0 * i as f32;
-                label(d.name, &self.body, &text, 56.0, y + 3.0, 84.0, 22.0);
-                label(&d.temps, &self.body, &text, 140.0, y + 3.0, 68.0, 22.0);
-                label(&d.rain, &self.small, &dim, 210.0, y + 5.0, 64.0, 20.0);
-            }
-            label(&card.footer, &self.small, &dim, 16.0, footer_y, 258.0, 20.0);
-            if let Err(e) = rt.EndDraw(None, None) {
-                // A lost target (rare with software rendering) gets a fresh one for the next try.
-                self.rt = dc_target(&self.d2d)?;
-                self.baked = None;
-                return Err(e);
-            }
+        let icons = self.card_icons(card, light, k, &m)?;
+        if let Err(e) = self.paint(card, &m, light, dpi, k, &icons) {
+            // A lost target (rare with software rendering) gets a fresh one for the next try.
+            self.rt = dc_target(&self.d2d)?;
+            self.baked = None;
+            return Err(e);
         }
         self.baked = Some((light, dpi));
         Ok(())
+    }
+
+    /// Decodes every icon before drawing so a failure never leaves BeginDraw open.
+    fn card_icons(&mut self, card: &Card, light: bool, k: f32, m: &Metrics) -> Result<Vec<(IWICBitmap, f32, f32, f32)>> {
+        let px = |dip: f32| (dip * k).round() as u32;
+        let mut icons = vec![(self.icon(card.icon, light, px(56.0))?, 16.0, 16.0, 56.0)];
+        if !card.days.is_empty() {
+            if !card.hours.is_empty() {
+                for (i, h) in card.hours.iter().take(4).enumerate() {
+                    icons.push((self.icon(h.icon, light, px(22.0))?, 40.0 + 70.0 * i as f32, 120.0, 22.0));
+                }
+            }
+            for (i, d) in card.days.iter().take(2).enumerate() {
+                icons.push((self.icon(d.icon, light, px(22.0))?, 96.0, m.rows + 30.0 * i as f32 + 4.0, 22.0));
+            }
+        }
+        Ok(icons)
+    }
+
+    /// Pairs BeginDraw with EndDraw even when a brush or layout fails.
+    fn paint(&self, card: &Card, m: &Metrics, light: bool, dpi: u32, k: f32, icons: &[(IWICBitmap, f32, f32, f32)]) -> Result<()> {
+        let paint = Paint::new(self, card.uv_level, light)?;
+        let surface = self.surface.as_ref().expect("surface was just made");
+        unsafe {
+            self.rt.BindDC(surface.dc, &RECT { left: 0, top: 0, right: surface.size.0, bottom: surface.size.1 })?;
+            self.rt.SetDpi(dpi as f32, dpi as f32);
+            self.rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.rt.BeginDraw();
+            self.rt.Clear(Some(&color([0; 3], 0.0)));
+        }
+        let drawn = paint.draw(card, m, light, k, icons);
+        let ended = unsafe { self.rt.EndDraw(None, None) };
+        drawn.and(ended)
     }
 
     fn show(&mut self, card: &Card, r: (i32, i32, i32, i32), dirty: bool) -> Result<()> {
@@ -457,23 +554,172 @@ impl Ui {
         }
         let surface = self.surface.as_ref().expect("baked above");
         let (w, h) = surface.size;
+        let margin_px = (MARGIN * dpi as f32 / 96.0).round() as i32;
+        let (card_w, card_h) = (w - 2 * margin_px, h - 2 * margin_px);
 
         // Above the icon when there is room (bottom taskbar), else below it; always inside the work area.
         let (gap, wa) = ((8.0 * dpi as f32 / 96.0).round() as i32, info.rcWork);
-        let x = (center.x - w / 2).clamp(wa.left + gap, (wa.right - w - gap).max(wa.left));
-        let mut y = r.1.min(wa.bottom) - h - gap;
+        let x = (center.x - card_w / 2).clamp(wa.left + gap, (wa.right - card_w - gap).max(wa.left));
+        let mut y = r.1.min(wa.bottom) - card_h - gap;
         if y < wa.top {
             y = r.3.max(wa.top) + gap;
         }
-        let y = y.clamp(wa.top, (wa.bottom - h).max(wa.top));
+        let y = y.clamp(wa.top, (wa.bottom - card_h).max(wa.top));
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe {
-            UpdateLayeredWindow(self.hwnd, None, Some(&POINT { x, y }), Some(&SIZE { cx: w, cy: h }), Some(surface.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
+            let at = POINT { x: x - margin_px, y: y - margin_px };
+            UpdateLayeredWindow(self.hwnd, None, Some(&at), Some(&SIZE { cx: w, cy: h }), Some(surface.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)?;
             // Above other topmost windows (taskbar overflow) without taking focus from the user's app.
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         }
         self.visible = true;
         Ok(())
+    }
+}
+
+/// Brushes and formats for one bake; created once per redraw, never per frame.
+struct Paint<'a> {
+    rt: &'a ID2D1DCRenderTarget,
+    ui: &'a Ui,
+    text: ID2D1SolidColorBrush,
+    dim: ID2D1SolidColorBrush,
+    rain: ID2D1SolidColorBrush,
+    track: ID2D1SolidColorBrush,
+    uv: Option<ID2D1SolidColorBrush>,
+    pill: ID2D1LinearGradientBrush,
+}
+
+impl<'a> Paint<'a> {
+    fn new(ui: &'a Ui, uv_level: Option<u8>, light: bool) -> Result<Paint<'a>> {
+        let brush = |rgb: [u8; 3], a: f32| unsafe { ui.rt.CreateSolidColorBrush(&color(rgb, a), None) };
+        let text_rgb = if light { [26; 3] } else { [255; 3] };
+        let rain_rgb = if light { [0x09, 0x69, 0xDA] } else { [0x4A, 0xA3, 0xFF] };
+        let hot_rgb = if light { [0xBC, 0x4C, 0x00] } else { [0xF0, 0x88, 0x3E] };
+        let text = brush(text_rgb, 1.0)?;
+        let dim = brush(if light { [95; 3] } else { [197; 3] }, 1.0)?;
+        let rain = brush(rain_rgb, 1.0)?;
+        let track = brush(text_rgb, 0.14)?;
+        let uv = uv_level.map(|n| brush(uv_color(n, light), 1.0)).transpose()?;
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: color(rain_rgb, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: color(hot_rgb, 1.0) },
+        ];
+        let stops = unsafe { ui.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)? };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: point!(MARGIN + PILL_X, 0.0),
+            endPoint: point!(MARGIN + PILL_X + PILL_W, 0.0),
+        };
+        let pill = unsafe { ui.rt.CreateLinearGradientBrush(&props, None, &stops)? };
+        Ok(Paint { rt: &ui.rt, ui, text, dim, rain, track, uv, pill })
+    }
+
+    fn draw(&self, card: &Card, m: &Metrics, light: bool, k: f32, icons: &[(IWICBitmap, f32, f32, f32)]) -> Result<()> {
+        self.shadow(light, m.card_h)?;
+        self.body(card, m.card_h, light)?;
+        self.icons(icons, k)?;
+        self.top(card)?;
+        if !card.days.is_empty() {
+            if !card.hours.is_empty() {
+                self.hours(card);
+            }
+            self.days(card, m.rows);
+        }
+        self.footer(&card.footer, m.footer);
+        Ok(())
+    }
+
+    /// Eight stacked rounded rects fake a blur because the DC target has no effects.
+    fn shadow(&self, light: bool, h: f32) -> Result<()> {
+        let alpha = if light { 0.014 } else { 0.022 };
+        let brush = unsafe { self.rt.CreateSolidColorBrush(&color([0; 3], alpha), None)? };
+        for i in 1..=8 {
+            let i = i as f32;
+            let rr = D2D1_ROUNDED_RECT { rect: rect(-i, 3.0 - i, WIDTH + 2.0 * i, h + 2.0 * i), radiusX: 8.0 + i, radiusY: 8.0 + i };
+            unsafe { self.rt.FillRoundedRectangle(&rr, &brush); }
+        }
+        Ok(())
+    }
+
+    fn body(&self, card: &Card, h: f32, light: bool) -> Result<()> {
+        let bg = unsafe { self.rt.CreateSolidColorBrush(&color(if light { LIGHT_BG } else { DARK_BG }, 1.0), None)? };
+        let base = if light { [0; 3] } else { [255; 3] };
+        let rim = unsafe { self.rt.CreateSolidColorBrush(&color(blend(base, tint(card.icon), 0.15), 0.18), None)? };
+        let round = |inset: f32| D2D1_ROUNDED_RECT { rect: rect(inset, inset, WIDTH - 2.0 * inset, h - 2.0 * inset), radiusX: 8.0, radiusY: 8.0 };
+        unsafe {
+            self.rt.FillRoundedRectangle(&round(0.0), &bg);
+            self.rt.DrawRoundedRectangle(&round(0.5), &rim, 1.0, None);
+        }
+        Ok(())
+    }
+
+    /// Icons land on whole pixels so the cached bitmap is copied, never resampled.
+    fn icons(&self, icons: &[(IWICBitmap, f32, f32, f32)], k: f32) -> Result<()> {
+        let snap = |v: f32| ((v + MARGIN) * k).round() / k;
+        for (bmp, x, y, s) in icons {
+            let b = unsafe { self.rt.CreateBitmapFromWicBitmap(bmp, None)? };
+            let side = (s * k).round() / k;
+            let (x, y) = (snap(*x), snap(*y));
+            let dst = D2D_RECT_F { left: x, top: y, right: x + side, bottom: y + side };
+            unsafe { self.rt.DrawBitmap(&b, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None); }
+        }
+        Ok(())
+    }
+
+    fn top(&self, card: &Card) -> Result<()> {
+        self.label(&card.city, &self.ui.city, &self.dim, 84.0, 14.0, 212.0, 18.0);
+        self.label(&card.temp, &self.ui.temp, &self.text, 84.0, 30.0, 212.0, 40.0);
+        if card.days.is_empty() {
+            return Ok(());
+        }
+        let (line, range) = secondary(card);
+        let units: Vec<u16> = line.encode_utf16().collect();
+        let layout = unsafe { self.ui.dw.CreateTextLayout(&units, &self.ui.secondary, 212.0, 18.0)? };
+        if let (Some(brush), Some((start, length))) = (&self.uv, range) {
+            unsafe { layout.SetDrawingEffect(brush, DWRITE_TEXT_RANGE { startPosition: start, length })?; }
+        }
+        let origin = point!(84.0 + MARGIN, 72.0 + MARGIN);
+        unsafe { self.rt.DrawTextLayout(origin, &layout, &self.dim, D2D1_DRAW_TEXT_OPTIONS_CLIP); }
+        Ok(())
+    }
+
+    fn hours(&self, card: &Card) {
+        for i in 0..4 {
+            let Some(h) = card.hours.get(i) else { break };
+            let x = 16.0 + 70.0 * i as f32;
+            self.label(&h.time, &self.ui.hour, &self.dim, x, 102.0, 70.0, 16.0);
+            self.label(&h.temp, &self.ui.hour_temp, &self.text, x, 144.0, 70.0, 18.0);
+            if !h.rain.is_empty() {
+                self.label(&h.rain, &self.ui.hour, &self.rain, x, 162.0, 70.0, 16.0);
+            }
+        }
+    }
+
+    fn days(&self, card: &Card, rows: f32) {
+        let gmin = card.days.iter().take(2).map(|d| d.lo).fold(f64::INFINITY, f64::min);
+        let gmax = card.days.iter().take(2).map(|d| d.hi).fold(f64::NEG_INFINITY, f64::max);
+        for (i, d) in card.days.iter().take(2).enumerate() {
+            let y = rows + 30.0 * i as f32;
+            self.label(d.name, &self.ui.day, &self.text, 16.0, y + 5.0, 80.0, 20.0);
+            self.label(&format!("{:.0}\u{b0}", d.lo), &self.ui.day_lo, &self.dim, 124.0, y + 5.0, 40.0, 20.0);
+            self.label(&format!("{:.0}\u{b0}", d.hi), &self.ui.day_hi, &self.text, 222.0, y + 5.0, 40.0, 20.0);
+            self.label(&d.rain, &self.ui.day_rain, &self.dim, 262.0, y + 5.0, 34.0, 20.0);
+            let (a, b) = pill_range(d.lo, d.hi, gmin, gmax);
+            let track = D2D1_ROUNDED_RECT { rect: rect(PILL_X, y + 13.0, PILL_W, PILL_H), radiusX: 2.0, radiusY: 2.0 };
+            let fill = D2D1_ROUNDED_RECT { rect: rect(PILL_X + a, y + 13.0, b - a, PILL_H), radiusX: 2.0, radiusY: 2.0 };
+            unsafe {
+                self.rt.FillRoundedRectangle(&track, &self.track);
+                self.rt.FillRoundedRectangle(&fill, &self.pill);
+            }
+        }
+    }
+
+    fn footer(&self, text: &str, y: f32) {
+        self.label(text, &self.ui.footer, &self.dim, 16.0, y, 280.0, 18.0);
+    }
+
+    fn label(&self, s: &str, f: &IDWriteTextFormat, b: &ID2D1SolidColorBrush, x: f32, y: f32, w: f32, h: f32) {
+        let s: Vec<u16> = s.encode_utf16().collect();
+        unsafe { self.rt.DrawText(&s, f, &rect(x, y, w, h), b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL); }
     }
 }
 
@@ -512,3 +758,4 @@ fn run(ready: &std::sync::mpsc::Sender<bool>) -> Result<()> {
     unsafe { CoUninitialize() };
     Ok(())
 }
+
