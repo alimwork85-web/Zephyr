@@ -66,8 +66,9 @@ fn card(cfg: &Config, w: Option<&Weather>, footer: &str, failed: bool) -> popup:
     let day = |name, icon, max: f64, min: f64, rain: u32| popup::Day {
         name,
         icon,
-        temps: format!("{max:.0}\u{b0} / {min:.0}\u{b0}"),
-        rain: if rain > 0 { format!("{rain}% rain") } else { String::new() },
+        lo: min,
+        hi: max,
+        rain: if rain > 0 { format!("{rain}%") } else { String::new() },
     };
     let mut footer = footer.replacen("Upd ", "Updated ", 1);
     if let Some(t) = &w.rain_starts {
