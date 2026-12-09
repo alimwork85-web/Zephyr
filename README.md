@@ -13,9 +13,9 @@
 
 # HoverSky
 
-**The weather, one hover away.** HoverSky is a tiny Windows system tray app that shows the current temperature right in your tray icon and the full picture (now, today, tomorrow, rain chance) when you point at it. No browser, no window, no account.
+**The weather, one hover away.** HoverSky is a tiny Windows system tray app that shows the current temperature right in your tray icon and the full picture (now, the next 24 hours, today, tomorrow, rain chance) when you point at it. No browser, no window, no account.
 
-<p align="center"><img src="assets/hover-card.png" alt="The HoverSky hover card: current temperature with a 3D sun icon, then today and tomorrow" width="360"></p>
+<p align="center"><img src="assets/hover-card.png" alt="The HoverSky hover card: current temperature with a 3D icon, wind, humidity and UV, the next 24 hours, then today and tomorrow with range bars" width="360"></p>
 
 HoverSky was called Zephyr up to version 0.3.2. Your settings and "Start with Windows" carry over automatically.
 
@@ -24,7 +24,7 @@ Built in Rust. About 2 MB, under 30 MB of RAM, and free forever (MIT).
 ## Features
 
 - **Temperature in the icon.** The tray icon itself shows the current temperature, colored from cold blue to hot red, and turns into a white umbrella while it rains.
-- **Hover for details.** A small card with 3D weather icons: now, today's high/low and tomorrow's high/low, each with its rain chance. It follows the taskbar's light or dark theme.
+- **Hover for details.** A small card with 3D weather icons: now with wind, humidity and UV (feels-like at night), the next 24 hours in four 6-hour steps, and today's and tomorrow's high/low on a range bar with their rain chance. It opens with a short fade, follows the taskbar's light or dark theme and each display's DPI.
 - **Click for the forecast.** A left click on the icon opens [Windy](https://www.windy.com/) at your city.
 - **Any city in the world.** Right-click, choose *Change City...*, type a name and pick from the results. Your choice is remembered.
 - **Celsius or Fahrenheit.** One click in the menu.
@@ -84,7 +84,7 @@ The binary is `target/release/hoversky.exe`.
 
 ## How it works
 
-Rust, [tokio](https://tokio.rs/) and [reqwest](https://github.com/seanmonstar/reqwest) for networking, [tray-icon](https://github.com/tauri-apps/tray-icon) and [winit](https://github.com/rust-windowing/winit) for the tray, [native-windows-gui](https://github.com/gabdube/native-windows-gui) for the city picker, and [Open-Meteo](https://open-meteo.com/) for data. The temperature icon is drawn pixel by pixel in code, so there is no font or image dependency.
+Rust, [tokio](https://tokio.rs/) and [reqwest](https://github.com/seanmonstar/reqwest) for networking, [tray-icon](https://github.com/tauri-apps/tray-icon) and [winit](https://github.com/rust-windowing/winit) for the tray, Direct2D, DirectWrite and WIC through [windows-rs](https://github.com/microsoft/windows-rs) for the hover card, [native-windows-gui](https://github.com/gabdube/native-windows-gui) for the city picker, and [Open-Meteo](https://open-meteo.com/) for data. The temperature icon is drawn pixel by pixel in code, so there is no font or image dependency.
 
 ## Contributing
 
@@ -102,7 +102,7 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 
 # HoverSky — الطقس في صينية النظام
 
-**الطقس على بعد تمريرة واحدة.** HoverSky تطبيق صغير في صينية نظام ويندوز: درجة الحرارة الحالية داخل الأيقونة، وتفاصيل اليوم وغدًا واحتمال المطر عند تمرير المؤشر. بلا نافذة، بلا حساب، بلا متصفح.
+**الطقس على بعد تمريرة واحدة.** HoverSky تطبيق صغير في صينية نظام ويندوز: درجة الحرارة الحالية داخل الأيقونة، وتفاصيل الساعات القادمة واليوم وغدًا واحتمال المطر عند تمرير المؤشر. بلا نافذة، بلا حساب، بلا متصفح.
 
 <p align="center"><img src="assets/hover-card.png" alt="بطاقة HoverSky عند تمرير المؤشر" width="360"></p>
 
@@ -113,7 +113,7 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 ## الميزات
 
 - **درجة الحرارة داخل الأيقونة.** بلون من الأزرق (بارد) إلى الأحمر (حار)، وتتحوّل إلى مظلة بيضاء أثناء هطول المطر.
-- **تمرير المؤشر للتفاصيل.** بطاقة صغيرة بأيقونات طقس ثلاثية الأبعاد: الآن، والعظمى والصغرى لليوم وللغد مع نسبة المطر. تتبع الثيم الفاتح أو الداكن لشريط المهام.
+- **تمرير المؤشر للتفاصيل.** بطاقة صغيرة بأيقونات طقس ثلاثية الأبعاد: الآن مع الرياح والرطوبة ومؤشر UV (والحرارة المحسوسة ليلًا)، والـ 24 ساعة القادمة على أربع محطات كل 6 ساعات، والعظمى والصغرى لليوم وللغد على شريط نطاق مع نسبة المطر. تظهر بتلاشٍ قصير، وتتبع الثيم الفاتح أو الداكن لشريط المهام ودقة كل شاشة.
 - **نقرة للتوقعات.** الضغط بزر الفأرة الأيسر على الأيقونة يفتح [Windy](https://www.windy.com/) على مدينتك.
 - **أي مدينة في العالم.** زر الفأرة الأيمن، *Change City...*، اكتب الاسم واختر من النتائج. يُحفظ اختيارك.
 - **مئوية أو فهرنهايت.** نقرة واحدة في القائمة.
