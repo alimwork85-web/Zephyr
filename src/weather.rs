@@ -1,4 +1,5 @@
 use crate::config::{City, Config};
+use chrono::Timelike;
 use serde::Deserialize;
 
 const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
@@ -22,24 +23,68 @@ pub struct Weather {
     pub current_sky: &'static str,
     pub today_sky: &'static str,
     pub tomorrow_sky: &'static str,
+    /// Current wind in km/h (Open-Meteo default); converted only for display.
+    pub wind_kmh: f64,
+    pub humidity: Option<u32>,
+    pub feels: Option<f64>,
+    /// UV index of the current hour.
+    pub uv: Option<f64>,
+    pub is_day: bool,
+    /// Up to 4 forecast points, 6 hours apart, see `stations`.
+    pub stations: Vec<Station>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Station {
+    /// Local hour of day, one of 0, 6, 12, 18.
+    pub hour: u32,
+    pub sky: &'static str,
+    pub temp: f64,
+    pub rain_prob: u32,
 }
 
 #[derive(Deserialize)]
 struct ForecastResponse {
-    current_weather: CurrentWeather,
+    // `current_weather` is the legacy block; Open-Meteo drops `current` when both are asked for.
+    #[serde(alias = "current_weather")]
+    current: CurrentWeather,
     daily: Daily,
     minutely_15: Option<Minutely15>,
+    #[serde(default)]
+    hourly: Option<Hourly>,
 }
 
 #[derive(Deserialize)]
 struct CurrentWeather {
     time: String,
-    temperature: f64,
-    weathercode: u32,
+    #[serde(alias = "temperature")]
+    temperature_2m: f64,
+    #[serde(alias = "weathercode")]
+    weather_code: u32,
     #[serde(default = "one")]
     is_day: u8,
+    #[serde(default, alias = "windspeed")]
+    wind_speed_10m: f64,
     #[serde(default)]
-    windspeed: f64,
+    relative_humidity_2m: Option<f64>,
+    #[serde(default)]
+    apparent_temperature: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Hourly {
+    #[serde(default)]
+    time: Vec<String>,
+    #[serde(default)]
+    temperature_2m: Vec<Option<f64>>,
+    #[serde(default)]
+    precipitation_probability: Vec<Option<f64>>,
+    #[serde(default)]
+    weather_code: Vec<Option<u32>>,
+    #[serde(default)]
+    uv_index: Vec<Option<f64>>,
+    #[serde(default)]
+    is_day: Vec<Option<u8>>,
 }
 
 fn one() -> u8 {
@@ -134,7 +179,7 @@ pub fn is_rainy_code(code: u32) -> bool {
 fn parse_forecast(body: &str) -> Result<Weather, String> {
     let r: ForecastResponse =
         serde_json::from_str(body).map_err(|e| format!("bad forecast data: {e}"))?;
-    let d = r.daily;
+    let d = &r.daily;
     if d.temperature_2m_max.len() < 2 || d.temperature_2m_min.len() < 2 {
         return Err("forecast has fewer than 2 days".into());
     }
@@ -146,9 +191,11 @@ fn parse_forecast(body: &str) -> Result<Weather, String> {
             .unwrap_or(0.0)
             .round() as u32
     };
+    let cw = &r.current;
+    let hourly = r.hourly.as_ref();
     Ok(Weather {
-        current_temp: r.current_weather.temperature,
-        current_rain: is_rainy_code(r.current_weather.weathercode),
+        current_temp: cw.temperature_2m,
+        current_rain: is_rainy_code(cw.weather_code),
         today_max: d.temperature_2m_max[0],
         today_min: d.temperature_2m_min[0],
         today_rain_prob: prob(0),
@@ -158,11 +205,71 @@ fn parse_forecast(body: &str) -> Result<Weather, String> {
         rain_starts: r
             .minutely_15
             .as_ref()
-            .and_then(|m| rain_start(&r.current_weather.time, m)),
-        current_sky: sky(r.current_weather.weathercode, r.current_weather.is_day != 0, r.current_weather.windspeed),
+            .and_then(|m| rain_start(&cw.time, m)),
+        current_sky: sky(cw.weather_code, cw.is_day != 0, cw.wind_speed_10m),
         today_sky: sky(d.weather_code.first().copied().unwrap_or(3), true, 0.0),
         tomorrow_sky: sky(d.weather_code.get(1).copied().unwrap_or(3), true, 0.0),
+        wind_kmh: cw.wind_speed_10m,
+        humidity: cw.relative_humidity_2m.map(|v| v.round() as u32),
+        feels: cw.apparent_temperature,
+        uv: hourly.and_then(|h| current_uv(&cw.time, h)),
+        is_day: cw.is_day != 0,
+        stations: hourly.map(|h| stations(&cw.time, h)).unwrap_or_default(),
     })
+}
+
+/// UV index of the hourly slot matching the current hour, if present.
+fn current_uv(now: &str, h: &Hourly) -> Option<f64> {
+    const FMT: &str = "%Y-%m-%dT%H:%M";
+    let now = chrono::NaiveDateTime::parse_from_str(now, FMT).ok()?;
+    let hour = now.format("%Y-%m-%dT%H:00").to_string();
+    let i = h.time.iter().position(|t| *t == hour)?;
+    h.uv_index.get(i).copied().flatten()
+}
+
+/// Up to 4 six-hourly points, starting at the first 00/06/12/18 slot at least 2 hours ahead.
+fn stations(now: &str, h: &Hourly) -> Vec<Station> {
+    const FMT: &str = "%Y-%m-%dT%H:%M";
+    let Ok(now) = chrono::NaiveDateTime::parse_from_str(now, FMT) else {
+        return Vec::new();
+    };
+    let start = h.time.iter().find_map(|t| {
+        let at = chrono::NaiveDateTime::parse_from_str(t, FMT).ok()?;
+        let ahead = at.signed_duration_since(now).num_minutes();
+        (matches!(at.hour(), 0 | 6 | 12 | 18) && ahead >= 120).then_some(at)
+    });
+    let Some(base) = start else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(4);
+    for step in 0..4 {
+        let target = base + chrono::Duration::hours(6 * step);
+        let Some(i) = h.time.iter().position(|t| {
+            chrono::NaiveDateTime::parse_from_str(t, FMT)
+                .map(|at| at == target)
+                .unwrap_or(false)
+        }) else {
+            break;
+        };
+        let Some(temp) = h.temperature_2m.get(i).copied().flatten() else {
+            break;
+        };
+        let code = h.weather_code.get(i).copied().flatten().unwrap_or(3);
+        let day = h.is_day.get(i).copied().flatten().map(|v| v != 0).unwrap_or(true);
+        out.push(Station {
+            hour: target.hour(),
+            sky: sky(code, day, 0.0),
+            temp,
+            rain_prob: h
+                .precipitation_probability
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(0.0)
+                .round() as u32,
+        });
+    }
+    out
 }
 
 /// First 15-minute slot after `now` (and within the hour) with real precipitation.
@@ -187,6 +294,49 @@ pub fn extreme_tomorrow(w: &Weather, celsius: bool) -> Option<&'static str> {
         Some("Heat")
     } else {
         None
+    }
+}
+
+/// "6 AM" / "12 PM" / "12 AM" for Fahrenheit users, "06:00" / "18:00" for Celsius users.
+pub fn hour_label(hour: u32, celsius: bool) -> String {
+    if celsius {
+        return format!("{hour:02}:00");
+    }
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let suffix = if hour < 12 { "AM" } else { "PM" };
+    format!("{h} {suffix}")
+}
+
+/// Wind in km/h for Celsius users, mph for Fahrenheit users, e.g. "12 km/h" / "7 mph".
+pub fn wind_text(kmh: f64, celsius: bool) -> String {
+    if celsius {
+        format!("{kmh:.0} km/h")
+    } else {
+        format!("{:.0} mph", kmh * 0.621371)
+    }
+}
+
+/// Third stat on the card: UV when the daytime value is worth showing, otherwise feels-like.
+pub fn third_stat(w: &Weather) -> Option<String> {
+    if w.is_day {
+        if let Some(uv) = w.uv.filter(|v| *v >= 1.0) {
+            return Some(format!("UV {uv:.0}"));
+        }
+    }
+    w.feels.map(|t| format!("Feels {t:.0}\u{b0}"))
+}
+
+/// UV severity 0..=4: low, moderate, high, very high, extreme.
+pub fn uv_level(uv: f64) -> u8 {
+    match uv {
+        v if v < 3.0 => 0,
+        v if v < 6.0 => 1,
+        v if v < 8.0 => 2,
+        v if v < 11.0 => 3,
+        _ => 4,
     }
 }
 
@@ -217,7 +367,15 @@ pub async fn fetch_weather(client: &reqwest::Client, cfg: &Config) -> Result<Wea
         .query(&[
             ("latitude", cfg.city.latitude.to_string()),
             ("longitude", cfg.city.longitude.to_string()),
-            ("current_weather", "true".to_string()),
+            (
+                "current",
+                "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m".to_string(),
+            ),
+            (
+                "hourly",
+                "temperature_2m,precipitation_probability,weather_code,uv_index,is_day".to_string(),
+            ),
+            ("forecast_days", "3".to_string()),
             (
                 "daily",
                 "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code".to_string(),
@@ -590,5 +748,94 @@ mod tests {
         let t = format_tooltip(&city, true, &w, "Upd 14:05");
         assert!(t.encode_utf16().count() <= TOOLTIP_MAX);
         assert!(t.contains("Today"));
+    }
+
+    /// The `current` block (not the legacy one) with hourly slots around a 6-hour grid.
+    const HOURLY: &str = r#"{
+        "current": {"time": "2026-10-28T14:00", "temperature_2m": 20.0, "relative_humidity_2m": 41.6,
+                    "apparent_temperature": 18.6, "is_day": 1, "weather_code": 3, "wind_speed_10m": 45.0},
+        "daily": {"temperature_2m_max": [22.0, 21.0], "temperature_2m_min": [12.0, 11.0],
+                  "precipitation_probability_max": [10, 60]},
+        "hourly": {
+            "time": ["2026-10-28T14:00", "2026-10-28T15:00", "2026-10-28T18:00", "2026-10-29T00:00",
+                     "2026-10-29T06:00", "2026-10-29T12:00", "2026-10-29T18:00"],
+            "temperature_2m": [20.0, 19.5, 17.0, 13.0, 11.0, 19.0, 16.0],
+            "precipitation_probability": [0, 5, 10, null, 35, 60, 0],
+            "weather_code": [3, 3, 2, 0, 61, null, 3],
+            "uv_index": [4.6, 3.0, 0.0, 0.0, 0.0, 5.0, 0.0],
+            "is_day": [1, 1, 0, 0, 0, 1, 0]
+        }
+    }"#;
+
+    fn hourly_at(now: &str) -> Weather {
+        parse_forecast(&HOURLY.replace("\"time\": \"2026-10-28T14:00\", \"temperature_2m\"", &format!("\"time\": \"{now}\", \"temperature_2m\""))).unwrap()
+    }
+
+    #[test]
+    fn parses_current_block_and_keeps_wind_in_kmh() {
+        let w = parse_forecast(HOURLY).unwrap();
+        assert_eq!((w.humidity, w.feels, w.uv, w.is_day), (Some(42), Some(18.6), Some(4.6), true));
+        assert_eq!(w.wind_kmh, 45.0);
+        assert_eq!(w.current_sky, "wind");
+    }
+
+    #[test]
+    fn stations_align_to_six_hour_marks_at_least_two_hours_ahead() {
+        let w = hourly_at("2026-10-28T14:00");
+        let hours: Vec<u32> = w.stations.iter().map(|s| s.hour).collect();
+        assert_eq!(hours, vec![18, 0, 6, 12]);
+        let s = &w.stations;
+        assert_eq!((s[0].sky, s[0].temp, s[0].rain_prob), ("partly", 17.0, 10));
+        assert_eq!((s[1].sky, s[1].rain_prob), ("moon", 0));
+        assert_eq!((s[2].sky, s[2].rain_prob), ("rain", 35));
+        assert_eq!(s[3].sky, "cloudy");
+        // 18:00 is only 105 minutes away, so the card starts at midnight.
+        let late: Vec<u32> = hourly_at("2026-10-28T16:15").stations.iter().map(|s| s.hour).collect();
+        assert_eq!(late, vec![0, 6, 12, 18]);
+    }
+
+    #[test]
+    fn stations_stop_at_gaps_and_tolerate_missing_hourly() {
+        let gap = HOURLY.replace("[20.0, 19.5, 17.0, 13.0,", "[20.0, 19.5, 17.0, null,");
+        assert_eq!(parse_forecast(&gap).unwrap().stations.len(), 1);
+        let w = parse_forecast(SAMPLE).unwrap();
+        assert!(w.stations.is_empty());
+        assert_eq!((w.uv, w.humidity, w.feels), (None, None, None));
+        let empty = SAMPLE.replace("\"daily\"", "\"hourly\": {}, \"daily\"");
+        let w = parse_forecast(&empty).unwrap();
+        assert!(w.stations.is_empty() && w.uv.is_none());
+    }
+
+    #[test]
+    fn hour_labels_follow_the_unit() {
+        let f: Vec<String> = [0, 6, 12, 18].iter().map(|h| hour_label(*h, false)).collect();
+        assert_eq!(f, vec!["12 AM", "6 AM", "12 PM", "6 PM"]);
+        assert_eq!(hour_label(6, true), "06:00");
+        assert_eq!(hour_label(18, true), "18:00");
+    }
+
+    #[test]
+    fn wind_shows_mph_for_fahrenheit_and_kmh_for_celsius() {
+        assert_eq!(wind_text(16.0934, false), "10 mph");
+        assert_eq!(wind_text(12.4, true), "12 km/h");
+    }
+
+    #[test]
+    fn third_stat_is_uv_by_day_and_feels_otherwise() {
+        let mut w = Weather { is_day: true, uv: Some(5.4), feels: Some(18.6), ..Default::default() };
+        assert_eq!(third_stat(&w).as_deref(), Some("UV 5"));
+        w.uv = Some(0.4);
+        assert_eq!(third_stat(&w).as_deref(), Some("Feels 19\u{b0}"));
+        w.uv = Some(3.0);
+        w.is_day = false;
+        assert_eq!(third_stat(&w).as_deref(), Some("Feels 19\u{b0}"));
+        w.feels = None;
+        assert_eq!(third_stat(&w), None);
+    }
+
+    #[test]
+    fn uv_levels_match_who_bands() {
+        let levels: Vec<u8> = [0.0, 2.9, 3.0, 5.9, 6.0, 8.0, 10.9, 11.0].iter().map(|u| uv_level(*u)).collect();
+        assert_eq!(levels, vec![0, 0, 1, 1, 2, 3, 3, 4]);
     }
 }
