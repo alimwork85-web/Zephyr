@@ -15,11 +15,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: The tag must match the version in Cargo.toml
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Cargo.toml says $version, the tag says $GITHUB_REF_NAME"
+            exit 1
+          fi
+
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Name the EXE and checksum it
         shell: bash
