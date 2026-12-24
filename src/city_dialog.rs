@@ -101,6 +101,42 @@ impl App {
     }
 }
 
+const WM_KEYDOWN_MSG: u32 = 0x0100;
+const WM_CHAR_MSG: u32 = 0x0102;
+const VK_RETURN_CODE: usize = 0x0D;
+const VK_ESCAPE_CODE: usize = 0x1B;
+const VK_DOWN_CODE: usize = 0x28;
+const INPUT_RAW_HANDLER_ID: usize = 0x1_0001;
+
+/// Raw subclass on the search box: NWG swallows Escape on single-line EDIT controls,
+/// and swallowing WM_CHAR for Enter/Escape prevents the default Windows error beep.
+fn bind_input_keys(
+    input: &nwg::ControlHandle,
+    on_enter: impl Fn() + 'static,
+    on_escape: impl Fn() + 'static,
+    on_down: impl Fn() + 'static,
+) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+    nwg::bind_raw_event_handler(input, INPUT_RAW_HANDLER_ID, move |_hwnd, msg, w, _l| {
+        if msg == WM_KEYDOWN_MSG {
+            if w == VK_RETURN_CODE {
+                on_enter();
+                return Some(0);
+            }
+            if w == VK_ESCAPE_CODE {
+                on_escape();
+                return Some(0);
+            }
+            if w == VK_DOWN_CODE {
+                on_down();
+                return Some(0);
+            }
+        } else if msg == WM_CHAR_MSG && (w == VK_RETURN_CODE || w == VK_ESCAPE_CODE) {
+            return Some(0);
+        }
+        None
+    })
+}
+
 fn run(
     rt: tokio::runtime::Handle,
     client: reqwest::Client,
@@ -170,7 +206,7 @@ fn run(
     });
 
     let handler_app = Rc::clone(&app);
-    let handler = nwg::full_bind_event_handler(&app.window.handle, move |evt, _data, handle| {
+    let handler = nwg::full_bind_event_handler(&app.window.handle, move |evt, data, handle| {
         use nwg::Event as E;
         let a = &handler_app;
         match evt {
@@ -179,11 +215,134 @@ fn run(
             E::OnNotice if handle == a.notice.handle => a.show_found(),
             E::OnButtonClick if handle == a.choose.handle => a.do_choose(),
             E::OnListBoxDoubleClick if handle == a.list.handle => a.do_choose(),
+            E::OnKeyPress => {
+                if let nwg::EventData::OnKey(k) = data {
+                    if k == VK_ESCAPE_CODE as u32 {
+                        nwg::stop_thread_dispatch();
+                    } else if k == VK_RETURN_CODE as u32 && handle == a.list.handle {
+                        a.do_choose();
+                    }
+                }
+            }
             _ => {}
         }
     });
 
+    let enter_app = Rc::clone(&app);
+    let down_app = Rc::clone(&app);
+    let raw_input = bind_input_keys(
+        &app.input.handle,
+        move || enter_app.do_search(),
+        || nwg::stop_thread_dispatch(),
+        move || {
+            if !down_app.results.borrow().is_empty() {
+                down_app.list.set_focus();
+            }
+        },
+    )?;
+
     nwg::dispatch_thread_events();
+    let _ = nwg::unbind_raw_event_handler(&raw_input);
     nwg::unbind_event_handler(&handler);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SendMessageW, GWL_STYLE, LB_GETTOPINDEX, LB_SETTOPINDEX, SB_LINEDOWN,
+        WM_KEYDOWN, WM_MOUSEWHEEL, WM_VSCROLL, WS_VSCROLL,
+    };
+
+    fn send(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
+    }
+
+    fn raw_hwnd(h: &nwg::ControlHandle) -> HWND {
+        HWND(h.hwnd().expect("expected hwnd") as *mut _)
+    }
+
+    #[test]
+    fn dialog_keys_and_listbox_scrolling_work() {
+        let _ = nwg::init();
+        let mut window = nwg::Window::default();
+        let mut input = nwg::TextInput::default();
+        let mut list = nwg::ListBox::<String>::default();
+
+        nwg::Window::builder()
+            .size((370, 310))
+            .position((-2000, -2000))
+            .title("Test")
+            .flags(nwg::WindowFlags::WINDOW)
+            .build(&mut window)
+            .unwrap();
+        nwg::TextInput::builder()
+            .parent(&window)
+            .position((10, 10))
+            .size((270, 25))
+            .build(&mut input)
+            .unwrap();
+        nwg::ListBox::builder()
+            .parent(&window)
+            .position((10, 45))
+            .size((350, 170))
+            .build(&mut list)
+            .unwrap();
+
+        let items: Vec<String> = (0..30).map(|i| format!("City {i}")).collect();
+        list.set_collection(items);
+        list.set_selection(Some(0));
+
+        let list_hwnd = raw_hwnd(&list.handle);
+        let style = unsafe { GetWindowLongW(list_hwnd, GWL_STYLE) as u32 };
+        assert_ne!(style & WS_VSCROLL.0, 0, "ListBox must have WS_VSCROLL");
+
+        // Standard mouse wheel
+        let wheel_down_120 = ((-120i16 as u16) as usize) << 16;
+        send(list_hwnd, WM_MOUSEWHEEL, wheel_down_120, 0);
+        assert!(send(list_hwnd, LB_GETTOPINDEX, 0, 0) > 0, "wheel should scroll");
+
+        // Precision touchpad fractional wheel
+        send(list_hwnd, LB_SETTOPINDEX, 0, 0);
+        let wheel_down_30 = ((-30i16 as u16) as usize) << 16;
+        for _ in 0..4 {
+            send(list_hwnd, WM_MOUSEWHEEL, wheel_down_30, 0);
+        }
+        assert!(send(list_hwnd, LB_GETTOPINDEX, 0, 0) > 0, "touchpad fractional wheel should scroll");
+
+        // Scrollbar / touch WM_VSCROLL
+        send(list_hwnd, LB_SETTOPINDEX, 0, 0);
+        send(list_hwnd, WM_VSCROLL, SB_LINEDOWN.0 as usize, 0);
+        assert!(send(list_hwnd, LB_GETTOPINDEX, 0, 0) > 0, "WM_VSCROLL should scroll");
+
+        // Keyboard arrows
+        send(list_hwnd, LB_SETTOPINDEX, 0, 0);
+        for _ in 0..20 {
+            send(list_hwnd, WM_KEYDOWN, VK_DOWN_CODE, 0);
+        }
+        assert!(send(list_hwnd, LB_GETTOPINDEX, 0, 0) > 0, "keyboard arrows should scroll");
+
+        // Raw input key handler intercepts Enter and Escape even though NWG swallows Escape.
+        let entered = Rc::new(RefCell::new(false));
+        let escaped = Rc::new(RefCell::new(false));
+        let e1 = Rc::clone(&entered);
+        let e2 = Rc::clone(&escaped);
+        let full = nwg::full_bind_event_handler(&window.handle, |_, _, _| {});
+        let raw = bind_input_keys(
+            &input.handle,
+            move || *e1.borrow_mut() = true,
+            move || *e2.borrow_mut() = true,
+            || {},
+        )
+        .unwrap();
+        let input_hwnd = raw_hwnd(&input.handle);
+        send(input_hwnd, WM_KEYDOWN, VK_RETURN_CODE, 0);
+        send(input_hwnd, WM_KEYDOWN, VK_ESCAPE_CODE, 0);
+        let _ = nwg::unbind_raw_event_handler(&raw);
+        nwg::unbind_event_handler(&full);
+        assert!(*entered.borrow(), "Enter in TextInput must trigger search");
+        assert!(*escaped.borrow(), "Escape in TextInput must close dialog");
+    }
 }

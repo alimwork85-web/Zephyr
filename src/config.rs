@@ -29,7 +29,7 @@ pub struct Config {
     pub air_alerts: bool,
     pub severe_alerts: bool,
     pub extreme_alerts: bool,
-    pub city: City,
+    pub city: Option<City>,
 }
 
 impl Default for Config {
@@ -40,20 +40,30 @@ impl Default for Config {
             air_alerts: true,
             severe_alerts: true,
             extreme_alerts: false,
-            city: City {
-                name: "Sanger".into(),
-                region: "California".into(),
-                country: "United States".into(),
-                latitude: 36.7080,
-                longitude: -119.5559,
-            },
+            city: None,
         }
     }
 }
 
 impl Default for City {
     fn default() -> Self {
-        Config::default().city
+        City {
+            name: String::new(),
+            region: String::new(),
+            country: String::new(),
+            latitude: 0.0,
+            longitude: 0.0,
+        }
+    }
+}
+
+impl Config {
+    /// Fresh defaults for a first-time user: follow Windows units and wait for city selection.
+    pub fn first_run() -> Config {
+        Config {
+            celsius: crate::autostart::system_prefers_celsius(),
+            ..Config::default()
+        }
     }
 }
 
@@ -77,16 +87,16 @@ fn adopt_legacy(path: &std::path::Path, legacy: &std::path::Path) {
 }
 
 impl Config {
-    /// Loads the saved config. A missing file gives defaults, and an unreadable
-    /// one is moved aside to config.toml.bad so it is never silently lost.
+    /// Loads the saved config. A missing file gives first-run defaults (system unit, no city),
+    /// and an unreadable one is moved aside to config.toml.bad so it is never silently lost.
     pub fn load() -> Config {
-        let Some(path) = config_path() else { return Config::default() };
-        let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
+        let Some(path) = config_path() else { return Config::first_run() };
+        let Ok(text) = std::fs::read_to_string(&path) else { return Config::first_run() };
         match toml::from_str(&text) {
             Ok(cfg) => cfg,
             Err(_) => {
                 let _ = std::fs::rename(&path, path.with_extension("toml.bad"));
-                Config::default()
+                Config::first_run()
             }
         }
     }
@@ -102,6 +112,15 @@ impl Config {
     }
 }
 
+/// Metadata for a previously notified NWS alert, so routine Updates referencing it
+/// are deduplicated while escalations (new event or higher severity) still notify.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeenAlert {
+    pub id: String,
+    pub event: String,
+    pub severity: String,
+}
+
 /// Alert memory that must survive a restart. Kept out of `config.toml` so an
 /// alert never rewrites the user's settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -111,6 +130,7 @@ pub struct State {
     pub air_alerted_on: Option<String>,
     pub extreme_alerted_on: Option<String>,
     pub seen_alerts: Vec<String>,
+    pub seen_alert_meta: Vec<SeenAlert>,
     pub rain_alerted: bool,
 }
 
@@ -137,6 +157,8 @@ impl State {
         let mut state = self.clone();
         let extra = state.seen_alerts.len().saturating_sub(50);
         state.seen_alerts.drain(..extra);
+        let extra_meta = state.seen_alert_meta.len().saturating_sub(50);
+        state.seen_alert_meta.drain(..extra_meta);
         if let Ok(text) = toml::to_string_pretty(&state) {
             let _ = std::fs::write(path, text);
         }
@@ -167,7 +189,13 @@ mod tests {
     fn roundtrip() {
         let mut cfg = Config::default();
         cfg.celsius = true;
-        cfg.city.name = "London".into();
+        cfg.city = Some(City {
+            name: "London".into(),
+            region: "England".into(),
+            country: "United Kingdom".into(),
+            latitude: 51.5074,
+            longitude: -0.1278,
+        });
         let text = toml::to_string_pretty(&cfg).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), cfg);
     }
@@ -176,7 +204,31 @@ mod tests {
     fn partial_file_falls_back_to_defaults() {
         let cfg: Config = toml::from_str("celsius = true").unwrap();
         assert!(cfg.celsius);
-        assert_eq!(cfg.city.name, "Sanger");
+        assert!(cfg.city.is_none());
+    }
+
+    #[test]
+    fn existing_v06_config_with_city_loads_unchanged() {
+        let old = r#"
+celsius = true
+rain_alerts = true
+air_alerts = true
+severe_alerts = false
+extreme_alerts = false
+
+[city]
+name = "Riyadh"
+region = "Riyadh Region"
+country = "Saudi Arabia"
+latitude = 24.6877
+longitude = 46.7219
+"#;
+        let cfg: Config = toml::from_str(old).unwrap();
+        assert!(cfg.celsius);
+        assert!(!cfg.severe_alerts);
+        let city = cfg.city.expect("saved city must load");
+        assert_eq!(city.name, "Riyadh");
+        assert_eq!(city.country, "Saudi Arabia");
     }
 
     #[test]
@@ -200,6 +252,11 @@ mod tests {
             air_alerted_on: Some("2026-11-22".into()),
             extreme_alerted_on: Some("2026-11-22".into()),
             seen_alerts: vec!["urn:a".into(), "urn:b".into()],
+            seen_alert_meta: vec![SeenAlert {
+                id: "urn:a".into(),
+                event: "Tornado Warning".into(),
+                severity: "Severe".into(),
+            }],
             rain_alerted: true,
         };
         let text = toml::to_string_pretty(&s).unwrap();
