@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+- **24-hour temperature curve & rain bars.** Replaces the four 6-hourly slots on the hover card with a smooth continuous 24-hour temperature line, hourly rain probability bars, peak labels, and a glowing "Now" marker.
+- **Live hover card entrance & animated weather icons.** Opening the card animates the temperature count-up, sweeps the 24-hour curve and bars in sequence, and extends Today's and Tomorrow's range bars. While visible, the 3D hero weather icon comes alive (breathing sun glow, falling rain/snow, drifting fog, calm periodic thunder flash). Zero timers and 0% CPU while hidden.
+- **Actionable insight line.** One concise sentence shown only when relevant (such as *Freezing until 9 AM*, *Rain at 18:00*, or *High UV until 16:00*), never duplicating the footer.
+- **DPI-sharp tray icon with contrasting frame.** Drawn at the taskbar's exact pixel size (16/24/32 px) with crisp Western digits and a thin frame that separates the tile from a matching-color taskbar.
+- **Single-instance guard.** Prevents running two copies at once while still updating the startup path when launching a moved or updated EXE.
+
+### Fixed
+- **Arabic city search.** Queries containing Arabic letters now pass `language=ar` to Open-Meteo geocoding while English queries keep `language=en`.
+- **Stale/offline clarity & timezone rollover.** Offline state shows the last successful update time, dims the tray icon with a corner badge, rolls Today/Tomorrow across midnight in the city's timezone (never showing yesterday as Today), and expires passed *Rain from* times.
+- **First-run experience.** New installs follow Windows' measurement unit, open the city picker immediately, and display *No city selected* instead of defaulting to Sanger, California. Existing `config.toml` files stay unchanged.
+- **Alert accuracy & deduplication.** Prevented mid-fetch city/unit race conditions; deduplicated NWS `Update` alerts via `references` while preserving escalations and avoiding marking alerts seen when disabled; suppressed rain alerts while already raining/snowing and distinguished snow from rain; scheduled frost/heat alerts during daytime hours (08:00–21:59 local); reset AQI and daily alert flags on city change; eliminated `-0°`/`-0.0°` everywhere.
+- **City picker keyboard support.** `Enter` triggers search (and selects in the list) and `Esc` closes the window even from the text box.
+
 ## 0.6.0
 
 ### Added

@@ -15,7 +15,7 @@
 
 **The weather, one hover away.** HoverSky is a tiny Windows system tray app that shows the current temperature right in your tray icon and the full picture (now, the next 24 hours, today, tomorrow, rain chance) when you point at it. No browser, no window, no account.
 
-<p align="center"><img src="assets/hover-card.png" alt="The HoverSky hover card: current temperature with a 3D icon, wind, humidity and UV, the next 24 hours, then today and tomorrow with range bars" width="360"></p>
+<p align="center"><img src="assets/hover-card.gif" alt="HoverSky hover card demo: hovering over the tray icon opens the live animated card with 24-hour temperature curve, rain probability bars, insight line, and dark/light themes" width="460"></p>
 
 HoverSky was called Zephyr up to version 0.3.2. Your settings and "Start with Windows" carry over automatically.
 
@@ -104,7 +104,7 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
 
 **الطقس على بعد تمريرة واحدة.** HoverSky تطبيق صغير في صينية نظام ويندوز: درجة الحرارة الحالية داخل الأيقونة، وتفاصيل الساعات القادمة واليوم وغدًا واحتمال المطر عند تمرير المؤشر. بلا نافذة، بلا حساب، بلا متصفح.
 
-<p align="center"><img src="assets/hover-card.png" alt="بطاقة HoverSky عند تمرير المؤشر" width="360"></p>
+<p align="center"><img src="assets/hover-card.gif" alt="عرض متحرك لبطاقة HoverSky عند تمرير المؤشر على أيقونة الصينية" width="460"></p>
 
 كان اسم HoverSky سابقًا Zephyr (حتى الإصدار 0.3.2). إعداداتك وخيار "Start with Windows" تنتقل تلقائيًا.
 
