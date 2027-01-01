@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+- **Sunrise and sunset in the hover card.** Shows today's sunrise and sunset times with crisp rising/setting sun icons and a daylight progress bar with a glowing sun indicator during daytime (adapts to 24-hour format for Celsius and 12-hour format for Fahrenheit, and rolls over cleanly at midnight in the city's timezone).
+
 ## 0.7.0
 
 ### Added

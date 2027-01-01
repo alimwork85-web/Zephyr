@@ -196,6 +196,17 @@ fn card(
         .collect();
     let now_frac = (city_now.minute() as f32 / 60.0).clamp(0.0, 0.99);
     let third = weather::third_stat(w).unwrap_or_default();
+    let (sunrise, sunset, daylight_progress) = match display_days.first() {
+        Some((_, today)) => match (today.sunrise, today.sunset) {
+            (Some(rise), Some(set)) => (
+                weather::time_label(rise, cfg.celsius),
+                weather::time_label(set, cfg.celsius),
+                weather::daylight_progress(rise, set, city_now),
+            ),
+            _ => (String::new(), String::new(), None),
+        },
+        None => (String::new(), String::new(), None),
+    };
     popup::Card {
         city: city.name.clone(),
         temp: format!("{}\u{b0}{u}", weather::fmt_temp1(w.current_temp)),
@@ -235,6 +246,9 @@ fn card(
         } else {
             Vec::new()
         },
+        sunrise,
+        sunset,
+        daylight_progress,
     }
 }
 
@@ -386,6 +400,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             curve,
             now_frac: 0.25,
             hours: vec![],
+            sunrise: "06:42".into(),
+            sunset: "17:18".into(),
+            daylight_progress: Some(0.52),
         };
         if !popup::start() {
             return Err("popup::start failed".into());

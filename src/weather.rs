@@ -34,6 +34,8 @@ pub struct DailyForecast {
     pub min: f64,
     pub rain_prob: u32,
     pub sky: &'static str,
+    pub sunrise: Option<chrono::NaiveDateTime>,
+    pub sunset: Option<chrono::NaiveDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,6 +148,8 @@ impl Weather {
                     min: self.today_min,
                     rain_prob: self.today_rain_prob,
                     sky: self.today_sky,
+                    sunrise: None,
+                    sunset: None,
                 },
                 DailyForecast {
                     date: self.today_date.and_then(|d| d.succ_opt()),
@@ -153,6 +157,8 @@ impl Weather {
                     min: self.tomorrow_min,
                     rain_prob: self.tomorrow_rain_prob,
                     sky: self.tomorrow_sky,
+                    sunrise: None,
+                    sunset: None,
                 },
             ]
         };
@@ -249,6 +255,10 @@ struct Daily {
     precipitation_probability_max: Vec<Option<f64>>,
     #[serde(default)]
     weather_code: Vec<u32>,
+    #[serde(default)]
+    sunrise: Vec<Option<String>>,
+    #[serde(default)]
+    sunset: Vec<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -356,6 +366,7 @@ fn parse_forecast(body: &str) -> Result<Weather, String> {
     let cw = &r.current;
     let hourly = r.hourly.as_ref();
     let parse_date = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+    let parse_dt = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok();
     let current_date = cw.time.get(..10).and_then(parse_date);
     let today_date = d.time.first().and_then(|s| parse_date(s)).or(current_date);
     let day_count = d.temperature_2m_max.len().min(d.temperature_2m_min.len()).min(3);
@@ -369,6 +380,8 @@ fn parse_forecast(body: &str) -> Result<Weather, String> {
             min: d.temperature_2m_min[i],
             rain_prob: prob(i),
             sky: sky(d.weather_code.get(i).copied().unwrap_or(3), true, 0.0),
+            sunrise: d.sunrise.get(i).and_then(|o| o.as_deref()).and_then(parse_dt),
+            sunset: d.sunset.get(i).and_then(|o| o.as_deref()).and_then(parse_dt),
         });
     }
     let current_rain = is_rainy_code(cw.weather_code);
@@ -615,6 +628,38 @@ pub fn extreme_tomorrow(w: &Weather, celsius: bool) -> Option<&'static str> {
     }
 }
 
+/// "6:42 AM" / "5:18 PM" for Fahrenheit users, "06:42" / "17:18" for Celsius users.
+pub fn time_label(dt: chrono::NaiveDateTime, celsius: bool) -> String {
+    let hour = dt.hour();
+    let min = dt.minute();
+    if celsius {
+        return format!("{hour:02}:{min:02}");
+    }
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let suffix = if hour < 12 { "AM" } else { "PM" };
+    format!("{h}:{min:02} {suffix}")
+}
+
+/// Fractional progress (0.0..=1.0) between sunrise and sunset at `city_now`, or None at night.
+pub fn daylight_progress(
+    sunrise: chrono::NaiveDateTime,
+    sunset: chrono::NaiveDateTime,
+    city_now: chrono::NaiveDateTime,
+) -> Option<f32> {
+    let total = sunset.signed_duration_since(sunrise).num_seconds();
+    if total <= 0 {
+        return None;
+    }
+    let elapsed = city_now.signed_duration_since(sunrise).num_seconds();
+    if elapsed < 0 || elapsed > total {
+        return None;
+    }
+    Some((elapsed as f64 / total as f64).clamp(0.0, 1.0) as f32)
+}
+
 /// "6 AM" / "12 PM" / "12 AM" for Fahrenheit users, "06:00" / "18:00" for Celsius users.
 pub fn hour_label(hour: u32, celsius: bool) -> String {
     if celsius {
@@ -696,7 +741,7 @@ pub async fn fetch_weather(client: &reqwest::Client, city: &City, celsius: bool)
             ("forecast_days", "3".to_string()),
             (
                 "daily",
-                "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code".to_string(),
+                "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,sunrise,sunset".to_string(),
             ),
             ("minutely_15", "precipitation,snowfall".to_string()),
             ("forecast_minutely_15", "8".to_string()),
@@ -1541,5 +1586,43 @@ mod tests {
         w.hourly[2].weather_code = 2;
         w.hourly[2].rain_prob = 15;
         assert_eq!(insight_line(&w, noon, true, false).as_deref(), Some("Rain eases around 14:00"));
+    }
+
+    #[test]
+    fn parses_sunrise_sunset_and_formats_daylight_progress() {
+        let body = r#"{
+            "current": {"time": "2026-10-28T12:00", "temperature_2m": 20.0, "weather_code": 0, "is_day": 1, "wind_speed_10m": 5.0},
+            "daily": {
+                "time": ["2026-10-28", "2026-10-29"],
+                "temperature_2m_max": [22.0, 23.0],
+                "temperature_2m_min": [12.0, 13.0],
+                "precipitation_probability_max": [0, 10],
+                "weather_code": [0, 2],
+                "sunrise": ["2026-10-28T06:42", "2026-10-29T06:43"],
+                "sunset": ["2026-10-28T17:18", "2026-10-29T17:16"]
+            }
+        }"#;
+        let w = parse_forecast(body).unwrap();
+        let rise = w.days[0].sunrise.unwrap();
+        let set = w.days[0].sunset.unwrap();
+        assert_eq!(time_label(rise, true), "06:42");
+        assert_eq!(time_label(set, true), "17:18");
+        assert_eq!(time_label(rise, false), "6:42 AM");
+        assert_eq!(time_label(set, false), "5:18 PM");
+
+        let midday = chrono::NaiveDateTime::parse_from_str("2026-10-28T12:00", "%Y-%m-%dT%H:%M").unwrap();
+        let prog = daylight_progress(rise, set, midday).unwrap();
+        assert!((prog - 0.5).abs() < 0.01, "expected ~0.5 at midday, got {prog}");
+
+        let before = chrono::NaiveDateTime::parse_from_str("2026-10-28T05:00", "%Y-%m-%dT%H:%M").unwrap();
+        let after = chrono::NaiveDateTime::parse_from_str("2026-10-28T19:00", "%Y-%m-%dT%H:%M").unwrap();
+        assert_eq!(daylight_progress(rise, set, before), None);
+        assert_eq!(daylight_progress(rise, set, after), None);
+
+        // Midnight rollover promotes day 1's sunrise/sunset to Today.
+        let next_day = chrono::NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
+        let days = w.display_days(next_day);
+        assert_eq!(time_label(days[0].1.sunrise.unwrap(), true), "06:43");
+        assert_eq!(time_label(days[0].1.sunset.unwrap(), true), "17:16");
     }
 }

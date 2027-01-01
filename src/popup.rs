@@ -49,6 +49,11 @@ pub struct Card {
     pub now_frac: f32,
     /// Fallback 6-hourly stations when hourly curve data is unavailable.
     pub hours: Vec<Hour>,
+    /// Today's sunrise and sunset labels; empty hides the sun strip.
+    pub sunrise: String,
+    pub sunset: String,
+    /// Fractional progress (0.0..=1.0) through today's daylight, or None at night.
+    pub daylight_progress: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -289,6 +294,7 @@ struct Metrics {
     has_curve: bool,
     has_stations: bool,
     rows: f32,
+    sun_y: Option<f32>,
     footer: f32,
     card_h: f32,
 }
@@ -304,6 +310,7 @@ fn metrics(card: &Card) -> Metrics {
             has_curve: false,
             has_stations: false,
             rows: 0.0,
+            sun_y: None,
             footer: 98.0,
             card_h: 128.0,
         };
@@ -326,13 +333,20 @@ fn metrics(card: &Card) -> Metrics {
     }
     let rows = y;
     let day_count = card.days.len().min(2) as f32;
-    let footer = rows + if day_count > 0.0 { day_count * 30.0 + 8.0 } else { 4.0 };
+    let has_sun = !card.sunrise.is_empty() && !card.sunset.is_empty();
+    let (sun_y, footer) = if has_sun {
+        let sy = rows + if day_count > 0.0 { day_count * 30.0 + 6.0 } else { 4.0 };
+        (Some(sy), sy + 28.0)
+    } else {
+        (None, rows + if day_count > 0.0 { day_count * 30.0 + 8.0 } else { 4.0 })
+    };
     Metrics {
         insight_y,
         chart_y,
         has_curve,
         has_stations,
         rows,
+        sun_y,
         footer,
         card_h: footer + 30.0,
     }
@@ -1399,6 +1413,9 @@ impl<'a> Paint<'a> {
         if !card.days.is_empty() {
             self.days(card, m.rows, frame);
         }
+        if let Some(sy) = m.sun_y {
+            self.sun_row(card, sy, frame)?;
+        }
         self.footer(&card.footer, m.footer);
         Ok(())
     }
@@ -1873,6 +1890,112 @@ impl<'a> Paint<'a> {
         }
     }
 
+    /// Compact sunrise / daylight progress / sunset strip above the footer.
+    fn sun_row(&self, card: &Card, y: f32, frame: FrameState) -> Result<()> {
+        let p = phase_ease(frame.entrance_ms, 190.0, 230.0);
+        let rise_rgb = if self.light { [0xB8, 0x6E, 0x00] } else { [0xF2, 0xB3, 0x3D] };
+        let set_rgb = if self.light { [0xBC, 0x4C, 0x00] } else { [0xF0, 0x88, 0x3E] };
+
+        self.draw_sun_glyph(16.0, y + 4.0, true, rise_rgb)?;
+        self.label(&card.sunrise, &self.ui.footer, &self.dim, 35.0, y + 2.0, 56.0, 16.0);
+
+        // Daylight progress track between sunrise and sunset.
+        let track_x = 97.0f32;
+        let track_w = 118.0f32;
+        let track_y = y + 9.0;
+        let track_h = 3.0f32;
+        let track = D2D1_ROUNDED_RECT {
+            rect: rect(track_x, track_y, track_w, track_h),
+            radiusX: 1.5,
+            radiusY: 1.5,
+        };
+        unsafe {
+            self.rt.FillRoundedRectangle(&track, &self.track);
+        }
+        if let Some(prog) = card.daylight_progress {
+            let clamped = prog.clamp(0.0, 1.0);
+            let fill_w = track_w * clamped * p;
+            if fill_w > 0.5 {
+                let stops = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: color(rise_rgb, 0.92) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: color(set_rgb, 0.95) },
+                ];
+                let sc = unsafe {
+                    self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?
+                };
+                let grad = unsafe {
+                    self.rt.CreateLinearGradientBrush(
+                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: point!(track_x + MARGIN, 0.0),
+                            endPoint: point!(track_x + track_w + MARGIN, 0.0),
+                        },
+                        None,
+                        &sc,
+                    )?
+                };
+                let fill = D2D1_ROUNDED_RECT {
+                    rect: rect(track_x, track_y, fill_w, track_h),
+                    radiusX: 1.5,
+                    radiusY: 1.5,
+                };
+                unsafe {
+                    self.rt.FillRoundedRectangle(&fill, &grad);
+                }
+            }
+            if p > 0.05 {
+                let dot_x = track_x + fill_w + MARGIN;
+                let dot_y = track_y + track_h * 0.5 + MARGIN;
+                let dot_rgb = if self.light { [0xC9, 0x6A, 0x00] } else { [0xFF, 0xD2, 0x60] };
+                let halo = unsafe { self.rt.CreateSolidColorBrush(&color(rise_rgb, 0.28 * p), None)? };
+                let core = unsafe { self.rt.CreateSolidColorBrush(&color(dot_rgb, p), None)? };
+                let pt = point!(dot_x, dot_y);
+                unsafe {
+                    self.rt.FillEllipse(&D2D1_ELLIPSE { point: pt, radiusX: 4.4 * p, radiusY: 4.4 * p }, &halo);
+                    self.rt.FillEllipse(&D2D1_ELLIPSE { point: pt, radiusX: 2.3 * p, radiusY: 2.3 * p }, &core);
+                }
+            }
+        }
+
+        self.label(&card.sunset, &self.ui.day_rain, &self.dim, 221.0, y + 2.0, 56.0, 16.0);
+        self.draw_sun_glyph(282.0, y + 4.0, false, set_rgb)?;
+        Ok(())
+    }
+
+    /// Minimal 14x12 vector sunrise (arrow up) or sunset (arrow down) glyph.
+    fn draw_sun_glyph(&self, x: f32, y: f32, rising: bool, rgb: [u8; 3]) -> Result<()> {
+        let br = unsafe { self.rt.CreateSolidColorBrush(&color(rgb, 0.92), None)? };
+        let horizon_y = y + 9.5 + MARGIN;
+        let cx = x + 7.0 + MARGIN;
+        let clip = D2D_RECT_F {
+            left: x + MARGIN,
+            top: y + MARGIN,
+            right: x + 14.0 + MARGIN,
+            bottom: horizon_y,
+        };
+        unsafe {
+            self.rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            let sun = D2D1_ELLIPSE { point: point!(cx, horizon_y), radiusX: 3.2, radiusY: 3.2 };
+            self.rt.FillEllipse(&sun, &br);
+            self.rt.PopAxisAlignedClip();
+
+            self.rt.DrawLine(
+                point!(x + 1.0 + MARGIN, horizon_y),
+                point!(x + 13.0 + MARGIN, horizon_y),
+                &br,
+                1.2,
+                Some(&self.ui.round_stroke),
+            );
+            let (tip_y, wing_y) = if rising {
+                (y + 1.6 + MARGIN, y + 3.9 + MARGIN)
+            } else {
+                (y + 4.0 + MARGIN, y + 1.7 + MARGIN)
+            };
+            self.rt.DrawLine(point!(cx - 2.2, wing_y), point!(cx, tip_y), &br, 1.2, Some(&self.ui.round_stroke));
+            self.rt.DrawLine(point!(cx, tip_y), point!(cx + 2.2, wing_y), &br, 1.2, Some(&self.ui.round_stroke));
+        }
+        Ok(())
+    }
+
     fn footer(&self, text: &str, y: f32) {
         self.label(text, &self.ui.footer, &self.dim, 16.0, y, 280.0, 18.0);
     }
@@ -2082,6 +2205,9 @@ pub fn dump_visual_snapshots(out_dir: &std::path::Path) -> Result<()> {
             curve: make_curve(&london_temps, &london_rains, 12, true),
             now_frac: 0.25,
             hours: vec![],
+            sunrise: "06:42".into(),
+            sunset: "17:18".into(),
+            daylight_progress: Some(0.52),
         };
 
         // 1. Dark & Light at 100%, 150%, 200% DPI
@@ -2125,6 +2251,9 @@ pub fn dump_visual_snapshots(out_dir: &std::path::Path) -> Result<()> {
             curve: make_curve(&riyadh_temps, &zero_rains, 11, true),
             now_frac: 0.5,
             hours: vec![],
+            sunrise: "05:54".into(),
+            sunset: "17:22".into(),
+            daylight_progress: Some(0.49),
         };
         for (light, theme, bg) in [(false, "dark", [20, 22, 26]), (true, "light", [235, 238, 242])] {
             ui.bake_frame(&card_arabic, light, 144, FrameState::settled(0.8))?;
@@ -2165,6 +2294,9 @@ pub fn dump_visual_snapshots(out_dir: &std::path::Path) -> Result<()> {
             curve: make_curve(&freeze_temps, &snow_rains, 6, false),
             now_frac: 0.25,
             hours: vec![],
+            sunrise: "7:14 AM".into(),
+            sunset: "5:02 PM".into(),
+            daylight_progress: None,
         };
         ui.bake_frame(&card_long, false, 144, FrameState::settled(1.1))?;
         let s = ui.surface.as_ref().unwrap();
